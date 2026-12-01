@@ -211,6 +211,102 @@ export type Prompt = {
   createdAt: number
 }
 
+/** Which built-in theme the panel draws with. */
+export type ThemeId = 'lazygit-focus' | 'gruvbox-warm' | 'charm-crush'
+
+/** The terminal background polarity a theme's palette is read at. */
+export type SurfaceMode = 'dark' | 'light'
+
+/** What the person chose: `auto` reads as dark where the engine has no signal. */
+export type SurfaceChoice = 'auto' | SurfaceMode
+
+/** The semantic state a status badge speaks with. */
+export type StatusTone = 'running' | 'ready' | 'anomaly' | 'done' | 'muted'
+
+/** One theme's colours, all `Color` values the engine accepts (hex or named). */
+export type ThemePalette = {
+  bgCanvas: string
+  bgSurface: string
+  bgSelected: string
+  bgRibbon: string
+  bgCode: string
+  fgPrimary: string
+  fgSecondary: string
+  fgMuted: string
+  fgInverse: string
+  borderPrimary: string
+  borderSubtle: string
+  accentPrimary: string
+  accentSecondary: string
+  status: Record<StatusTone, { fg: string; bg: string }>
+  diff: { addFg: string; addBg: string; delFg: string; delBg: string; hunkFg: string }
+}
+
+/** The structural choices a theme makes, beyond colour. */
+export type ThemeLayout = {
+  useOuterFrame: boolean
+  /** The engine border style a framed theme asks for. */
+  frameStyle: 'single' | 'round'
+  /** Below this many columns a framed theme drops its vertical frame. */
+  frameCollapseBelowCols: number
+  indentCells: number
+  columnGapCells: number
+  tabStyle: 'lazygit' | 'brackets' | 'underline'
+  statusStyle: 'framed' | 'block' | 'text'
+  buttonStyle: 'brackets' | 'solid' | 'underline' | 'ghost'
+  doubleHeaderRule: boolean
+}
+
+/** The characters a theme draws structure with. */
+export type ThemeGlyphs = {
+  hRule: string
+  hSubtle: string
+  vRule: string
+  cornerTL: string
+  cornerTR: string
+  cornerBL: string
+  cornerBR: string
+  teeL: string
+  teeR: string
+  activeMarker: string
+}
+
+/** One registered theme: pure data, no drawing. */
+export type ThemeDefinition = {
+  id: ThemeId
+  label: { zh: string; en: string }
+  palette: Record<SurfaceMode, ThemePalette>
+  layout: ThemeLayout
+  glyphs: ThemeGlyphs
+}
+
+/** What one draw reads: the chosen theme, its surface, and the resolved widths. */
+export type ResolvedTheme = {
+  id: ThemeId
+  def: ThemeDefinition
+  label: ThemeDefinition['label']
+  surface: SurfaceMode
+  colors: ThemePalette
+  layout: ThemeLayout
+  glyphs: ThemeGlyphs
+  /** The frame is drawn only for a framed theme at or above its collapse width. */
+  useFrame: boolean
+  /** Columns left for page content: `bodyColumns − 4` with a frame, else `bodyColumns`. */
+  innerCols: number
+  /** Rows the outer frame costs: 2 with a frame, else 0. */
+  frameRows: number
+}
+
+/** The theme atom: the chosen id, the resolved surface, and why a write failed. */
+export type ThemeAtomState = {
+  id: ThemeId
+  /** The palette actually read. */
+  surface: SurfaceMode
+  /** The configured choice; `auto` resolves to `surface`. */
+  surfaceChoice: SurfaceChoice
+  error: string | null
+}
+
 declare module 'claude-code' {
   interface PluginState {
     'bench': {
@@ -237,6 +333,8 @@ declare module 'claude-code' {
       agentMessages: Shaped<{ id: string; lines: string[]; isTruncated?: boolean; error?: string }>
       /** The saved prompts in display order, and why the file could not be read. */
       prompts: Shaped<{ list: Prompt[]; error?: string }>
+      /** The theme the panel draws with, its surface, and why a write failed. */
+      theme: Shaped<ThemeAtomState>
       sounds: Shaped<SoundSettings>
       view: Shaped<{
         tab: string

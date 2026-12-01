@@ -33,13 +33,15 @@ claude plugin test . 2>&1 | grep -A30 other      # 页签与功能页
 | an add after a /clear keeps what the file holds, not the empty state | `/clear` 后没有 `session.start`：添加仍先读文件，不把已有收藏覆盖掉 |
 | a broken file reads as none, and the next add writes a sound one | 损坏文件按空处理，下一次写入是干净 JSON |
 
-### 页签与功能页（`hooks/other.test.tsx`，20 条）
+### 页签与功能页（`hooks/other.test.tsx`，23 条）
 
 | 测试 | 验的是什么 |
 |---|---|
-| the fourth tab is 更多, and 4 brings it up | 第 4 个页签存在，热键 `4` |
-| 更多 shows three doors, and the prompt one opens a quiet page with a way back | 入口页三行（prompt 收藏 / 提示音 / 编辑器）；点入是安静页（无页签）；返回可用 |
+| the fourth tab is 更多, and 4 brings it up | 第 4 个页签存在，未选中时带热键 `4` |
+| 更多 shows four doors, and the prompt one opens a quiet page with a way back | 入口页四行（prompt 收藏 / 提示音 / 编辑器 / 主题外观）；点入是安静页（无页签）；返回可用 |
 | the editor row shows the current choice, and a choice is written to config | 编辑器行显示当前值；选 `vscode` 后写 `bench.editor=vscode`，返回后入口行同步 |
+| the theme page lists three themes and switches the frame at once | 主题页列出 V05/V09/V08；点 V09 后写 `bench.theme`，列表页不再有框；点 V08 后用圆角框；极性写 `bench.surface` |
+| a locked theme write rolls back and the page says why | 配置写回被拒时回滚到 V05，主题页显示锁定原因，列表页仍是直角框 |
 | the saved prompts are read in order, each with its copy count | 行按次数排序，显示 `×N` |
 | a row launches the whole text, counts the launch, and says so until it fades | 点行把全文交给 `prompt.fill`（含换行），发射次数 +1、写文件、页脚「已填入输入框」；2.5 秒后提示消失 |
 | without an input box a row falls back to copying, and the launch count stays | `isFilled: false` → 复制全文，复制次数 +1、发射次数不变，页脚「已复制（输入框不可用）」 |

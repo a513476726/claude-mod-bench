@@ -42,6 +42,15 @@ export type Strings = {
   scan: { stale: string; skipped: (why: string) => string }
   agent: AgentWords
   exportReport: { done: (path: string) => string; failed: (why: string) => string; sensitive: string }
+  theme: {
+    title: string
+    current: string
+    surface: string
+    surfaceNames: Record<'auto' | 'dark' | 'light', string>
+    locked: (why: string) => string
+    switched: (name: string) => string
+    hint: string
+  }
 }
 
 const ZH: Strings = {
@@ -92,6 +101,15 @@ const ZH: Strings = {
     failed: why => `导出失败：${why}`,
     sensitive: '报告含完整 prompt 与工具结果，请自行检查敏感信息',
   },
+  theme: {
+    title: '主题外观',
+    current: '当前',
+    surface: '深浅极性',
+    surfaceNames: { auto: '自动', dark: '深色', light: '浅色' },
+    locked: why => `主题配置受策略锁定：${why}`,
+    switched: name => `主题：${name}`,
+    hint: '点选即时生效',
+  },
 }
 
 const EN: Strings = {
@@ -141,6 +159,15 @@ const EN: Strings = {
     done: path => `Report written to ${path}`,
     failed: why => `Export failed: ${why}`,
     sensitive: 'The report holds full prompts and tool results; check it for secrets',
+  },
+  theme: {
+    title: 'Theme',
+    current: 'Current',
+    surface: 'Surface',
+    surfaceNames: { auto: 'Auto', dark: 'Dark', light: 'Light' },
+    locked: why => `Theme is locked by policy: ${why}`,
+    switched: name => `Theme: ${name}`,
+    hint: 'A choice applies at once',
   },
 }
 

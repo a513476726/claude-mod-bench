@@ -1,6 +1,7 @@
 import { expect, mock, test } from 'claude-code/testing'
 
 import { cellsOf } from './format'
+import { resolveTheme } from './theme'
 import type { Engine } from 'claude-code/testing'
 import type { On } from 'claude-code'
 
@@ -150,7 +151,7 @@ test('the status rail names, counts and orders the states', async ($, on) => {
   // Only a stretch that holds something is headed: the one archived change is
   // unfinished, so it stands under 归档异常 and 已归档 has no heading at all.
   // The heading's label is its accessible name; its children carry the mark and the count.
-  expect(heads).toEqual(['进行 1', '待办 1', '异常 1', '完成 0', '无单 1'])
+  expect(heads).toEqual(['[进行] 1', '[待办] 1', '[异常] 1', '[完成] 0', '[无单] 1'])
 
   await ui.unmount()
 })
@@ -164,7 +165,7 @@ test('the status rail filters the list, and the rail keeps its counts', async ($
   await ui.press({ key: 'rail-doing' })
 
   // The rail stays, with its counts; the other rows are gone.
-  expect((await shown(ui))[0]).toContain('进行 1')
+  expect((await shown(ui))[0]).toContain('[进行] 1')
   expect(await ui.find({ type: 'Button', key: 'row-sales-platform/doing-one' })).toBeDefined()
   expect(await ui.find({ type: 'Button', key: 'row-sales-platform/ready-one' })).toBeUndefined()
 
@@ -191,6 +192,24 @@ test('a row opens a detail that carries its own way back', async ($, on) => {
 
   expect(await ui.find({ type: 'Button', key: 'back' })).toBeUndefined()
   expect(await ui.find({ type: 'Button', key: 'row-sales-platform/doing-one' })).toBeDefined()
+
+  await ui.unmount()
+})
+
+test('a ready change detail uses the ready colour, not the running one', async ($, on) => {
+  world(on)
+  await $.session.start({ cwd: '/ws/sales-platform', surface: 'terminal', isInteractive: true })
+
+  const ui = await mountOf($)
+  const theme = resolveTheme('lazygit-focus', 'dark', 100)
+
+  await ui.press({ key: 'row-sales-platform/ready-one' })
+
+  const badges = (await ui.findAll({ type: 'Text' })) as { props?: { color?: string }; text?: string }[]
+  const head = badges.find(one => String(one.text ?? '') === '[待办]')
+
+  expect(head?.props?.color).toBe(theme.colors.status.ready.fg)
+  expect(head?.props?.color).not.toBe(theme.colors.status.running.fg)
 
   await ui.unmount()
 })
@@ -672,11 +691,12 @@ test('the status tag is the row\'s only colour', async ($, on) => {
   await $.session.start({ cwd: '/ws/sales-platform', surface: 'terminal', isInteractive: true })
 
   const ui = await mountOf($)
+  const theme = resolveTheme('lazygit-focus', 'dark', 100)
   const texts = (await ui.findAll({ type: 'Text' })) as { props?: { color?: string }; text?: string }[]
-  const tags = texts.filter(one => ['进行', '待办', '异常', '完成', '无单'].includes(String(one.text ?? '').trim()))
+  const tags = texts.filter(one => String(one.text ?? '').includes('进行'))
 
-  // The status word carries the colour; the row's name stays in body text.
-  expect(tags.map(one => one.props?.color)).toContain('claude')
+  // The status badge carries the running colour; the row's name stays in body text.
+  expect(tags.map(one => one.props?.color)).toContain(theme.colors.status.running.fg)
   const names = texts.filter(one => String(one.text ?? '').includes('doing-one'))
   expect(names.every(one => one.props?.color === undefined)).toBe(true)
 
@@ -760,9 +780,9 @@ test('a change detail preflights its next step and opens its files, never submit
 
   // The closeout rail counts what the batch still owes.
   const list = await pageOf()
-  expect(list).toContain('进行 1')
+  expect(list).toContain('[进行] 1')
   expect(list).toContain('待收尾 1')
-  expect(list).toContain('异常 1')
+  expect(list).toContain('[异常] 1')
 
   await ui.press({ key: 'row-sales-platform/ready-one' })
 

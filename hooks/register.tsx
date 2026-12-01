@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, PluginOptions, Register, RenderSurface } from 'claude-code'
 
-import type { AgentRow, Branch, Call, Meter, ScanState, SoundSettings, SpecChange, Turn } from '../types'
+import type { AgentRow, Branch, Call, Meter, ScanState, SoundSettings, SpecChange, SurfaceChoice, ThemeAtomState, ThemeId, Turn } from '../types'
 import { closeAgent, reconcileAgents, tallyAgentTool, upsertAgent } from './agents'
 import {
   NOISE_PROMPT,
@@ -33,6 +33,7 @@ import {
 import { branchesOf, rememberStartCwd, scan, type ScanOutcome } from './scan'
 import { reportOf } from './report'
 import { langOf, stringsOf } from './strings'
+import { DEFAULT_THEME_ID, THEME_REGISTRY, resolveTheme } from './theme'
 
 const PANE = 'bench'
 const TITLE = '开发者工作台'
@@ -107,6 +108,12 @@ const agents = atom({ plugin: 'bench', key: 'agents' } as const, { list: [] } as
 })
 /** The language the panel speaks, read from `LANG` at the session's start. */
 const lang = atom({ plugin: 'bench', key: 'lang' } as const, 'zh' as 'zh' | 'en', { shape: 'lang-1' })
+/** The theme the panel draws with; `surfaceChoice` keeps what was configured. */
+export const themeAtom = atom(
+  { plugin: 'bench', key: 'theme' } as const,
+  { id: DEFAULT_THEME_ID, surface: 'dark', surfaceChoice: 'dark', error: null } as ThemeAtomState,
+  { shape: 'theme-1' },
+)
 /** The transcript read for one agent's detail page, kept apart from the roster. */
 const agentMessages = atom(
   { plugin: 'bench', key: 'agentMessages' } as const,
@@ -430,6 +437,86 @@ async function refreshEditor($: EngineInterface): Promise<void> {
   }))
 }
 
+function surfaceChoiceOf(raw: unknown): SurfaceChoice {
+  return raw === 'auto' || raw === 'light' ? raw : 'dark'
+}
+
+/** The theme at a session's start: read the config, resolve it, store the answer. */
+async function hydrateTheme($: EngineInterface, options: PluginOptions): Promise<void> {
+  const raw = options as { theme?: unknown; surface?: unknown }
+  const resolved = resolveTheme(raw.theme, raw.surface, 80)
+
+  await update($, themeAtom, () => ({
+    id: resolved.id,
+    surface: resolved.surface,
+    surfaceChoice: surfaceChoiceOf(raw.surface),
+    error: null,
+  }))
+}
+
+function themeNameOf(lang: 'zh' | 'en', id: ThemeId): string {
+  return THEME_REGISTRY[id].label[lang]
+}
+
+/** A theme choice applies at once; a locked or failed write puts the old one back. */
+export async function chooseTheme($: EngineInterface, nextId: string): Promise<void> {
+  const id: ThemeId = Object.prototype.hasOwnProperty.call(THEME_REGISTRY, nextId) ? (nextId as ThemeId) : DEFAULT_THEME_ID
+  const prev = (await read($, themeAtom)) as ThemeAtomState
+  const words = stringsOf((await read($, lang)) as 'zh' | 'en')
+
+  await update($, themeAtom, () => ({ ...prev, id, error: null }))
+
+  try {
+    const result = await $.config.set({ key: 'bench.theme', value: id })
+
+    if (result.deny !== undefined) {
+      await update($, themeAtom, () => ({ ...prev, error: words.theme.locked(result.deny as string) }))
+      await flash($, words.theme.locked(result.deny as string))
+
+      return
+    }
+
+    await flash($, words.theme.switched(themeNameOf((await read($, lang)) as 'zh' | 'en', id)))
+  } catch (thrown) {
+    const why = String(thrown instanceof Error ? thrown.message : thrown)
+
+    await update($, themeAtom, () => ({ ...prev, error: words.theme.locked(why) }))
+    await flash($, words.theme.locked(why))
+  }
+}
+
+/** A surface choice re-reads the same theme at the chosen polarity. */
+export async function chooseSurface($: EngineInterface, choice: SurfaceChoice): Promise<void> {
+  const prev = (await read($, themeAtom)) as ThemeAtomState
+  const resolved = resolveTheme(prev.id, choice, 80)
+  const words = stringsOf((await read($, lang)) as 'zh' | 'en')
+
+  await update($, themeAtom, () => ({
+    ...prev,
+    surface: resolved.surface,
+    surfaceChoice: choice,
+    error: null,
+  }))
+
+  try {
+    const result = await $.config.set({ key: 'bench.surface', value: choice })
+
+    if (result.deny !== undefined) {
+      await update($, themeAtom, () => ({ ...prev, error: words.theme.locked(result.deny as string) }))
+      await flash($, words.theme.locked(result.deny as string))
+
+      return
+    }
+
+    await flash($, `${words.theme.surface}：${words.theme.surfaceNames[choice]}`)
+  } catch (thrown) {
+    const why = String(thrown instanceof Error ? thrown.message : thrown)
+
+    await update($, themeAtom, () => ({ ...prev, error: words.theme.locked(why) }))
+    await flash($, words.theme.locked(why))
+  }
+}
+
 const GLOBAL_FILE = '.claude/bench-prompts.json'
 const PROJECT_FILE = '.bench/prompts.json'
 
@@ -598,6 +685,7 @@ export const register: Register = (on, options) => {
     }
 
     await resetEditor($, options)
+    await hydrateTheme($, options)
 
     const language = langOf(await $.env.get('LANG').catch(() => undefined))
     await update($, lang, () => language)
@@ -1011,6 +1099,7 @@ export const register: Register = (on, options) => {
         editor: await read($, editor),
         agents: (await read($, agents)).list,
         lang: await read($, lang),
+        theme: (await read($, themeAtom)) as ThemeAtomState,
         agentMessages: await read($, agentMessages),
         prompts: await read($, prompts),
         branches: await read($, branches),
@@ -1062,6 +1151,15 @@ export const register: Register = (on, options) => {
           const chosen = await read($, editor)
 
           return editFile($, repo, rel, chosen.current, value => navigate($, { file: value }))
+        },
+        openTheme: async (next: PaneState) => {
+          await navigateView($, next)
+        },
+        chooseTheme: async (id: string) => {
+          await chooseTheme($, id)
+        },
+        chooseSurface: async (choice: SurfaceChoice) => {
+          await chooseSurface($, choice)
         },
         openPrompts: async (next: PaneState) => {
           await withPrompts(async () => {

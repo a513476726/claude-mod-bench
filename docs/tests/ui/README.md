@@ -2,7 +2,7 @@
 
 对应功能文档：[features/README](../../features/README.md)、[UI 规范](../../UI-SPEC.md)
 
-共同文件：`hooks/ui.test.tsx`（14 条）、`hooks/items.test.tsx`（其中 4 条预算辅助）、`hooks/format.test.tsx`（3 条：K/M 与 CTX 格式化）
+共同文件：`hooks/ui.test.tsx`（17 条）、`hooks/theme.test.tsx`（10 条：主题解析与回退）、`hooks/items.test.tsx`（其中 4 条预算辅助）、`hooks/format.test.tsx`（3 条：K/M 与 CTX 格式化）
 
 ## 怎么跑
 
@@ -16,13 +16,17 @@ claude plugin test .   # 全部
 |---|---|
 | a rule and a flat row are exactly the page width | `ruleOf` 与 `rowOf` 在 24/40/80 列下输出恒为整页宽度，不因内容变短 |
 | the status table has one word and one colour per state | 五种状态各有一个全称、2 字标签、1 字标签与唯一颜色；没有重复状态 |
-| the status column is five cells at normal widths and two at narrow ones | `tagWidth` 在宽屏给 5 格、<48 列给 2 格 |
+| the status column is six cells at normal widths and two at narrow ones | `tagWidth` 在 ≥40 列给 6 格、<40 列给 2 格；窄屏用 1 字 |
 | the footer keeps the right hint on the right edge | 页脚右侧提示贴齐页面右缘；文案过长时丢弃右侧提示而不是溢出 |
 | a page title keeps every character and leaves the back room on its first row | 详情标题按宽度折行、保留全部字符，第一行右侧留出返回按钮的 10 格 |
 | wrapName breaks at hyphens before it breaks a word | 长变更名优先在连字符处折行，整词不硬切 |
 | a list shares one set of columns and one fill column at the end | 列表列定义只有一个 Fill 列且必须最后；各行宽度一致 |
 | a column that does not fit is cut, not pushed into the next | 超宽单元格被截断，不会挤进下一列 |
-| a page is flat: rules are full width and no card edge remains | 四个页签都是平铺页：规则线整宽，没有任何 `╭ ╮ ╰ ╯ │` 卡片边或 emoji |
+| a framed page draws its frame and rules to the inner width | V05 默认主题在 80 列下由引擎画直角框，内部规则线 76 格 |
+| a framed theme collapses its frame below 56 columns | V05 在 56 列有框、有效宽 52；55/40/24 列剥框、有效宽等于终端宽 |
+| the status word is four cells in both languages | 中英状态词都 4 格；`待归档` 映射 ready 而非 running |
+| the theme primitives map tones, rules, tabs and frames | tone/结构色映射、规则线宽度、三种页签文本、单/圆角外框参数 |
+| the status badge is six cells in every theme and both languages | framed `[进行]` 与 block ` 进行 ` 都是 6 格 |
 | width counts emoji and CJK as two cells, and selectors as none | 显示宽度按 UAX #11 计算：中文/emoji 2 格，选择符 0 格 |
 | a stored value stops at its cap and says why | 超长值按上限截断，截断标记计入上限，不只留裸 `…` |
 | a list window leaves a row for the notice, and never slices negative | 列表窗口为「还有 N」提示留一行，任何尺寸下都不切出负数 |
@@ -34,9 +38,23 @@ claude plugin test .   # 全部
 
 `hooks/items.test.tsx` 的 4 条 `takeRows` 预算辅助：串行上限、单条超长、行数预算、折行计数；它们保证详情/下钻按显示预算取内容，而不是按固定条数硬截。
 
+## 主题（`hooks/theme.test.tsx`，10 条）
+
+| 测试 | 验的是什么 |
+|---|---|
+| an unknown, missing or corrupt theme falls back to the default | 未知/空/损坏 ID 都回退 `lazygit-focus`，不抛错 |
+| only light is light; every other surface reads dark | 只有 `light` 用浅色板；`auto`/缺失/怪值按深色 |
+| a framed theme keeps its frame at 56 and drops it below 56 | V05/V08 在 56 列有框、有效宽 52；55/40/24 剥框、有效宽=终端宽 |
+| the frameless theme never draws a frame and keeps every column | V09 在 24/40/56/80/120 列都无框、有效宽=终端宽 |
+| the status badge is six cells in every theme and both languages | 三主题 framed/block 都是 6 格 |
+| a clipped mixed CJK row never exceeds the inner width | 中英混合长串截断后严格 ≤ 有效宽 |
+| the height budget keeps three rows and counts the frame and the rails | 12 行时仍 ≥3 行；外框 2 行、3 条规则线与轨道都计入 |
+| every theme carries both palettes with every colour field | 三主题 × 深浅两套色板字段齐全且为合法 hex |
+| ASCII falls back to safe structure and a rounded frame can be squared | `asciiOnly` 降级为 `+ - \|`；`noRoundedCorners` 把圆角改直角 |
+| the three themes differ only by the frame width, not by badge or marker | 80 列下 V05/V08 有效宽 76、V09 为 80；徽标与选中标记一致 |
+
 ## 没覆盖的
 
-- **真实终端渲染**：测试只检查自绘文本的显示宽度，无法断言引擎对 `Button` / 嵌套 `Text` 的最终排版。需要人眼复核（`/panel` 打开面板逐页看）。
-- **颜色**：颜色约束由 `INK` / `TONE` 令牌和评审保证，没有单测读取终端颜色。
-- **高度预算**：`bodyRows` 很小时底部是否被裁，靠手动缩窗验证。
-- **窄屏丢列顺序**：测试断言单列宽度与整行宽度，但没有逐列验证 24/40 列下 `age`/`repo` 的丢弃顺序，靠真机复核。
+- **真实终端渲染**：测试只能检查自绘文本宽度与引擎绘制树，最终字形与颜色仍要人眼复核（`/panel` 在 24/40/56/80/110 列、深浅两套主题逐页看）。
+- **选中行底色**：主题提供了 `bgSelected`，但当前实现只用选中标记 + bold，未铺整行底色。
+- **V08 未选中页签**：为保住 `1–4` 热键，未选中页签由引擎画成 `[ 标签 ]`；下划线只落在当前页签。

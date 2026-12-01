@@ -2,7 +2,8 @@ import { expect, mock, test } from 'claude-code/testing'
 
 import { capMark, capText, cellsOf, wrapKeep, wrapName } from './format'
 import { hintOf, listWindow } from './panes'
-import { SP, STATUS_TAG, footerOf, lineOf, pageTitleOf, rowOf, ruleOf, tagOf, tagWidth, widthsOf } from './ui'
+import { SP, STATUS_TAG, agentStatusWordOf, badgeModeOf, footerOf, framePropsOf, inkColor, lineOf, pageTitleOf, rowOf, ruleOf, statusBadgeFor, statusToneOf, statusWordOf, tabLabelOf, tagOf, tagWidth, themeRowOf, themeRuleOf, toneColor, widthsOf } from './ui'
+import { resolveTheme } from './theme'
 
 test('a rule and a flat row are exactly the page width', () => {
   for (const columns of [24, 40, 64, 80, 100, 137]) {
@@ -21,13 +22,14 @@ test('the status table has one word and one colour per state', () => {
   expect(STATUS_TAG.bare).toMatchObject({ full: '无任务清单', short: '无单', mini: '无', tone: 'subtle' })
 })
 
-test('the status column is five cells at normal widths and two at narrow ones', () => {
-  expect(tagWidth(80)).toBe(5)
-  expect(tagWidth(48)).toBe(5)
-  expect(tagWidth(47)).toBe(2)
+test('the status column is six cells at normal widths and two at narrow ones', () => {
+  expect(tagWidth(80)).toBe(6)
+  expect(tagWidth(40)).toBe(6)
+  expect(tagWidth(39)).toBe(2)
   expect(tagWidth(24)).toBe(2)
   expect(tagOf('doing', 80)).toBe('进行')
-  expect(tagOf('doing', 40)).toBe('进')
+  expect(tagOf('doing', 40)).toBe('进行')
+  expect(tagOf('doing', 39)).toBe('进')
   expect(tagOf('archived', 80)).toBe('完成')
   expect(tagOf('archived', 24)).toBe('完')
 })
@@ -127,7 +129,7 @@ test('a column that does not fit is cut, not pushed into the next', () => {
   expect(row).toContain('a-very-long-r…')
 })
 
-test('a page is flat: rules are full width and no card edge remains', async ($, on) => {
+test('a framed page draws its frame and rules to the inner width', async ($, on) => {
   mock.clock(on, { now: 1_700_000_000_000 })
   on('ui.open', () => ({ value: { isPlaced: true } }))
   on('command.register', () => ({ value: { command: 'panel' } }))
@@ -150,13 +152,15 @@ test('a page is flat: rules are full width and no card edge remains', async ($, 
     await ui.press({ key: tab })
 
     const rows = (await ui.findAll({ type: 'Text' })).map(one => String((one as { text?: string }).text ?? '')).filter(one => one !== ' ')
-    expect(rows.some(one => one.startsWith('╭') || one.startsWith('╰'))).toBe(false)
+    const boxes = (await ui.findAll({ type: 'Box' })) as { props?: { borderStyle?: string; paddingX?: number } }[]
+    // V05 is framed at 80 columns: the root Box asks the engine for the frame.
+    expect(boxes.some(one => one.props?.borderStyle === 'single' && one.props?.paddingX === 1)).toBe(true)
 
     const rules = rows.filter(one => one.startsWith('─'))
     expect(rules.length).toBeGreaterThan(0)
 
     for (const rule of rules) {
-      expect(cellsOf(rule)).toBe(80)
+      expect(cellsOf(rule)).toBe(76)
     }
   }
 
@@ -229,5 +233,118 @@ test('wrapKeep keeps every character and the leading whitespace', () => {
 
   for (const line of titleLines.slice(1)) {
     expect(line).toStartWith('  ')
+  }
+})
+
+test('the status word is four cells in both languages', () => {
+  const groups = ['doing', 'ready', 'broken', 'archived', 'bare'] as const
+
+  for (const group of groups) {
+    expect(cellsOf(statusWordOf(group, 'zh'))).toBe(4)
+    expect(cellsOf(statusWordOf(group, 'en'))).toBe(4)
+  }
+
+  expect(statusWordOf('doing', 'zh')).toBe('进行')
+  expect(statusWordOf('doing', 'en')).toBe('RUN ')
+  expect(statusToneOf('doing')).toBe('running')
+  expect(statusToneOf('ready')).toBe('ready')
+  expect(statusToneOf('broken')).toBe('anomaly')
+  expect(statusToneOf('archived')).toBe('done')
+  expect(statusToneOf('bare')).toBe('muted')
+
+  const statuses = ['pending', 'running', 'waiting', 'idle', 'completed', 'failed', 'killed'] as const
+
+  for (const status of statuses) {
+    expect(cellsOf(agentStatusWordOf(status, 'zh', '运行'))).toBe(4)
+    expect(cellsOf(agentStatusWordOf(status, 'en', '运行'))).toBe(4)
+  }
+
+  expect(agentStatusWordOf('failed', 'en', '失败')).toBe('FAIL')
+})
+
+test('the theme primitives map tones, rules, tabs and frames', () => {
+  const v05 = resolveTheme('lazygit-focus', 'dark', 80)
+  const v09 = resolveTheme('gruvbox-warm', 'dark', 80)
+  const v08 = resolveTheme('charm-crush', 'dark', 80)
+
+  expect(toneColor(v05, 'claude')).toBe(v05.colors.accentPrimary)
+  expect(toneColor(v05, 'warning')).toBe(v05.colors.status.running.fg)
+  expect(toneColor(v05, 'error')).toBe(v05.colors.status.anomaly.fg)
+  expect(toneColor(v05, 'success')).toBe(v05.colors.status.ready.fg)
+  expect(toneColor(v05, 'subtle')).toBe(v05.colors.fgMuted)
+  expect(toneColor(v05, undefined)).toBe(v05.colors.fgPrimary)
+  expect(inkColor(v05, 'frame')).toBe(v05.colors.borderSubtle)
+  expect(inkColor(v05, 'accent')).toBe(v05.colors.accentPrimary)
+
+  for (const theme of [v05, v09, v08]) {
+    expect(cellsOf(themeRuleOf(theme, 40))).toBe(40)
+    expect(cellsOf(themeRowOf(theme, '一'.repeat(50), 24))).toBe(24)
+  }
+
+  expect(tabLabelOf(v05, '会话', '1')).toBe('[1]会话')
+  expect(tabLabelOf(v09, '会话', '1')).toBe('[会话]')
+  expect(tabLabelOf(v08, '会话', '1')).toBe('会话')
+
+  expect(framePropsOf(v05)).toMatchObject({ borderStyle: 'single', paddingX: 1 })
+  expect(framePropsOf(v08)).toMatchObject({ borderStyle: 'round', paddingX: 1 })
+  expect(framePropsOf(v09)).toEqual({})
+  expect(framePropsOf(resolveTheme('lazygit-focus', 'dark', 40))).toEqual({})
+
+  const wide = statusBadgeFor(v05, 'doing', 'zh')
+  const block = statusBadgeFor(v08, 'doing', 'zh')
+  const narrow = statusBadgeFor(v05, 'doing', 'en', 'narrow')
+
+  expect(cellsOf(wide.text)).toBe(6)
+  expect(wide.bg).toBeUndefined()
+  expect(cellsOf(block.text)).toBe(6)
+  expect(block.bg).toBe(v08.colors.status.running.bg)
+  expect(cellsOf(narrow.text)).toBe(2)
+  expect(narrow.fg).toBe(v05.colors.status.running.fg)
+
+  const ready = statusBadgeFor(v05, 'ready', 'zh')
+  expect(ready.fg).toBe(v05.colors.status.ready.fg)
+  expect(ready.fg).not.toBe(v05.colors.status.running.fg)
+
+  const mini = statusBadgeFor(v05, 'doing', 'zh', badgeModeOf(40))
+
+  expect(cellsOf(mini.text)).toBe(6)
+  expect(mini.text).toContain('进')
+  expect(mini.text).not.toContain('进行')
+})
+
+test('a framed theme collapses its frame below 56 columns', async ($, on) => {
+  mock.clock(on, { now: 1_700_000_000_000 })
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  on('command.register', () => ({ value: { command: 'panel' } }))
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('session.cwd', () => ({ value: '/nowhere' }))
+  on('fs.stat', () => ({ value: { kind: 'other', size: 0, isLink: false, mtimeMs: 0 } }))
+  on('fs.list', () => ({ value: [] }))
+  on('fs.read', () => ({ value: '' }))
+
+  await $.session.start({ cwd: '/nowhere', surface: 'terminal', isInteractive: true })
+
+  for (const [columns, framed, ruleWidth] of [[56, true, 52], [55, false, 55], [40, false, 40], [24, false, 24]] as const) {
+    const ui = await $.ui.mount({
+      plugin: 'bench',
+      component: 'Pane',
+      requestId: 'bench',
+      props: { title: '开发者工作台', isFocused: false, bodyColumns: columns, placement: 'dock', scroll: { offset: 0, bodyRows: 24 }, view: {} },
+      surface: 'terminal',
+    } as never)
+
+    const boxes = (await ui.findAll({ type: 'Box' })) as { props?: { borderStyle?: string } }[]
+    expect(boxes.some(one => one.props?.borderStyle === 'single')).toBe(framed)
+
+    const rows = (await ui.findAll({ type: 'Text' })).map(one => String((one as { text?: string }).text ?? ''))
+    const rules = rows.filter(one => one.startsWith('─'))
+
+    expect(rules.length).toBeGreaterThan(0)
+
+    for (const rule of rules) {
+      expect(cellsOf(rule)).toBe(ruleWidth)
+    }
+
+    await ui.unmount()
   }
 })

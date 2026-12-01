@@ -5,6 +5,7 @@ import type { Engine } from 'claude-code/testing'
 import type { NoteSeen } from './conversation'
 import { attachTool, closeTurn, startTurn, statsOf, summaryOf } from './conversation'
 import { cellsOf } from './format'
+import { resolveTheme } from './theme'
 import { migrateView, railOf, type PaneState } from './panes'
 
 const at = 1_700_000_000_000
@@ -320,16 +321,18 @@ test('the context reading changes colour at 70 and 90', async ($, on) => {
     return texts.find(one => String(one.text ?? '').startsWith('CTX ') && one.props?.color !== undefined)
   }
 
+  const theme = resolveTheme('lazygit-focus', 'dark', 100)
+
   expect((await reading())?.text).toContain('CTX 62%')
-  expect((await reading())?.props?.color).toBe('subtle')
+  expect((await reading())?.props?.color).toBe(theme.colors.fgMuted)
 
   await $.session.measure({ context: { tokens: 700_000, window: 1_000_000 }, rateLimits: [], changed: ['context'] })
   expect((await reading())?.text).toContain('CTX 70%')
-  expect((await reading())?.props?.color).toBe('warning')
+  expect((await reading())?.props?.color).toBe(theme.colors.status.running.fg)
 
   await $.session.measure({ context: { tokens: 900_000, window: 1_000_000 }, rateLimits: [], changed: ['context'] })
   expect((await reading())?.text).toContain('CTX 90%')
-  expect((await reading())?.props?.color).toBe('error')
+  expect((await reading())?.props?.color).toBe(theme.colors.status.anomaly.fg)
 
   await ui.unmount()
 })
