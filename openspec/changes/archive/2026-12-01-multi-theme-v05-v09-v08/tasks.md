@@ -12,7 +12,7 @@
 
 - [x] 2.1 在 `.claude-plugin/plugin.json` 的 `userConfig` 增加 `theme`（三 ID，默认 `lazygit-focus`）与 `surface`（`auto/dark/light`，默认 `dark`）；验证：`claude plugin validate .` 通过且 `editor` 行不变。
 - [x] 2.2 在 `hooks/register.tsx` 增加 `theme` atom（`shape: 'theme-1'`）与 `session.start` 的 hydrate；验证：`tsc` 通过，类型与 `types/index.d.ts` 一致。
-- [ ] 2.3 在 `hooks/register.tsx` 增加顶层 `function chooseTheme` / `chooseSurface`：乐观更新、`$.config.set` 写回、deny/异常回滚并 `flash`；验证：类型检查通过，行为测试在 7.3 由主题页点选覆盖成功与 deny 两条路径（测试引擎的顶层 `$` 无 `state`，不能在 register 层直接读 atom）。
+- [x] 2.3 在 `hooks/register.tsx` 增加顶层 `function chooseTheme` / `chooseSurface`：乐观更新、`$.config.set` 写回、deny/异常回滚并 `flash`；验证：类型检查通过，行为测试在 7.3 由主题页点选覆盖成功与 deny 两条路径（测试引擎的顶层 `$` 无 `state`，不能在 register 层直接读 atom）。
 - [x] 2.4 在 `hooks/strings.ts` 增加主题页与主题名双语文案（主题页标题、当前标记、写回失败、深浅极性）；验证：`hooks/strings.test.tsx` 通过且英文表无中文。
 
 ## 3. 规范前置门（必须在任何 UI 代码之前）
