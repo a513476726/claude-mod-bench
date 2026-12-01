@@ -61,14 +61,17 @@ test('the four tabs carry the four hotkeys, and no old tab survives', async ($, 
 
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
 
+  // Unselected tabs keep the engine's hotkey; the selected one uses the theme.
   expect((await ui.find({ type: 'Button', key: 'tab-conversation' }))?.props?.hotkey).toBe('1')
 
-  // A selected tab is plain; the other three keep their bracketed hotkey.
   await ui.press({ key: 'tab-conversation' })
 
   expect((await ui.find({ type: 'Button', key: 'tab-spec' }))?.props?.hotkey).toBe('2')
   expect((await ui.find({ type: 'Button', key: 'tab-agent' }))?.props?.hotkey).toBe('3')
   expect((await ui.find({ type: 'Button', key: 'tab-more' }))?.props?.hotkey).toBe('4')
+
+  const texts = (await ui.findAll({ type: 'Text' })).map(one => String((one as { text?: string }).text ?? ''))
+  expect(texts.join('\n')).toContain('[1]会话')
 
   expect(await ui.find({ type: 'Button', key: 'tab-mcp' })).toBeUndefined()
   expect(await ui.find({ type: 'Button', key: 'tab-sounds' })).toBeUndefined()

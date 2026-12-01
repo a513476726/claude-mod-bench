@@ -62,7 +62,7 @@ test('the status rail names, counts and orders the stretches', async ($, on) => 
     }
   }
 
-  expect(labels).toEqual(['全部 5', '进行 1', '待办 1', '异常 1', '完成 1', '无单 1'])
+  expect(labels).toEqual(['全部 5', '[进行] 1', '[待办] 1', '[异常] 1', '[完成] 1', '[无单] 1'])
 
   await ui.unmount()
 })

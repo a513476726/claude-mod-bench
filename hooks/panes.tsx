@@ -1,6 +1,6 @@
 import type { EngineInterface, PluginOptions, RenderElement, RenderSurface, UiPressArgument } from 'claude-code'
 
-import type { AgentRow, Branch, Meter, ScanState, SoundSettings, SpecChange } from '../types'
+import type { AgentRow, Branch, Meter, ResolvedTheme, ScanState, SoundSettings, SpecChange, SurfaceChoice, ThemeAtomState } from '../types'
 import { statsOf } from './conversation'
 import { closeoutOf } from './closeout'
 import { type DiffGroup, type DiffShown, type FileShown } from './files'
@@ -33,18 +33,25 @@ import type { Group } from './scan'
 import { firstLineOf, type Prompt } from './prompts'
 import { stringsOf, type Lang } from './strings'
 import {
-  INK,
   SP,
   STATUS_TAG,
   footerOf,
+  framePropsOf,
+  inkColor,
   pageTitleOf,
-  ruleOf,
-  tagOf,
+  agentBadgeFor,
+  badgeModeOf,
+  statusBadgeFor,
+  tabLabelOf,
   tagWidth,
+  themeRuleOf,
+  toneColor,
   widthsOf,
   type Col,
+  type StatusBadge,
   type Tone,
 } from './ui'
+import { THEME_LIST, calcVisibleListRows, resolveTheme } from './theme'
 
 /**
  * The tail a prompt row draws, and the room its words may take: measured, not
@@ -87,13 +94,18 @@ export function promptTailOf(
   return { scopeText, countText, launchText, askText, showCopy, tailCells, room: Math.max(1, columns - SP.inline - tailCells) }
 }
 
-export function tabRowCellsOf(columns: number, count: number): number {
-  const labels = TABS.reduce((sum, one) => sum + cellsOf(columns < 40 ? one.short : one.label), 0)
+export function tabTextOf(theme: ResolvedTheme, columns: number, label: string, short: string, hint: string): string {
+  return columns < 40 ? short : tabLabelOf(theme, label, hint)
+}
+
+export function tabRowCellsOf(columns: number, count: number, theme?: ResolvedTheme): number {
+  const resolved = theme ?? resolveTheme('lazygit-focus', 'dark', columns)
+  const labels = TABS.reduce((sum, one) => sum + cellsOf(tabTextOf(resolved, columns, one.label, one.short, one.hint)), 0)
 
   return (
     2 +
     labels +
-    (columns < 56 ? 0 : 4 * (TABS.length - 1)) +
+    (columns >= 56 ? 4 * (TABS.length - 1) : 0) +
     (TABS.length - 1) +
     (columns >= 40 ? cellsOf(`${count} 项`) + 1 : 0)
   )
@@ -120,10 +132,13 @@ export function listColsOf(columns: number): Col[] {
   const cols: Col[] = [
     { key: 'cur', width: 2 },
     { key: 'tag', width: tagWidth(columns) },
-    { key: 'done', width: 6 },
   ]
 
-  if (columns >= 56) {
+  if (columns >= 48) {
+    cols.push({ key: 'done', width: 6 })
+  }
+
+  if (columns >= 80) {
     cols.push({ key: 'age', width: 5 })
   }
 
@@ -257,6 +272,8 @@ export type PaneData = {
   agents: AgentRow[]
   /** The language the panel speaks. */
   lang: Lang
+  /** The theme the panel draws with, and the surface it reads. */
+  theme: ThemeAtomState
   /** The transcript read for the open agent's detail. */
   agentMessages: { id: string; lines: string[]; isTruncated?: boolean; error?: string }
   branches: Branch[]
@@ -336,6 +353,10 @@ export type PaneActions = {
   editFile: (repo: string, rel: string) => Promise<void>
   /** Enter the prompt shelf, sorted as the person left it. */
   openPrompts: (next: PaneState) => Promise<void>
+  /** Open the theme page; a choice applies at once. */
+  openTheme: (next: PaneState) => Promise<void>
+  chooseTheme: (id: string) => Promise<void>
+  chooseSurface: (choice: SurfaceChoice) => Promise<void>
   /** Read the context breakdown, then open its page. */
   showBreakdown: (next: PaneState) => Promise<void>
   /** Read the context breakdown again, staying on its page. */
@@ -380,12 +401,22 @@ export async function drawPane(
   const contentRows = data.scroll.page === page ? data.scroll.contentRows : 0
   const rows = Math.max(3, e.props.scroll.bodyRows)
   const columns = Math.max(24, e.props.bodyColumns)
+  const theme = resolveTheme(data.theme?.id, data.theme?.surfaceChoice, columns)
+  const inner = theme.innerCols
   const words = stringsOf(data.lang)
   const isSpec = state.tab === 'spec'
   const now = await $.clock.now()
   const all = state.tab === 'agent'
     ? agentItemsOf(data.agents, now, words.agent.status)
-    : itemsOf(state.tab, stored, state.filter, now, Math.max(8, columns - SP.inline), data.editor.current)
+    : itemsOf(
+        state.tab,
+        stored,
+        state.filter,
+        now,
+        Math.max(8, inner - SP.inline),
+        data.editor.current,
+        THEME_LIST.find(one => one.id === data.theme.id)?.label[data.lang] ?? '',
+      )
   const counts = isSpec ? tallyOf(all) : new Map<Group, number>()
   const items = isSpec && state.filter.status !== 'all'
     ? all.filter(one => one.group === state.filter.status)
@@ -394,62 +425,81 @@ export async function drawPane(
   const open = items[index]
   const tab = TABS.find(one => one.id === state.tab)
 
-  const branchMax = columns < 40 ? 1 : 3
+  const branchMax = branchLimitOf(rows, columns)
   const branchShown = state.isBranchOpen === true ? branches.length : Math.min(branchMax, branches.length)
-  const branchRows = branches.length === 0
+  let branchRows = branches.length === 0
     ? 0
     : branchShown + (branches.length > branchMax && state.isBranchOpen !== true ? 1 : 0)
   const railRows = isSpec ? 3 : state.tab === 'conversation' ? (rows < 20 ? 1 : 2) : 1
-  const room = Math.max(1, rows - 5 - railRows - branchRows)
+  let room = calcVisibleListRows(rows, theme.frameRows, railRows, branchRows)
+  let showBranchRail = true
+
+  // A short window that cannot also hold every door drops the branch rail first:
+  // the fourth door (theme) must not be the one that disappears.
+  if (state.tab === 'more' && room < items.length && branchRows > 0) {
+    showBranchRail = false
+    branchRows = 0
+    room = calcVisibleListRows(rows, theme.frameRows, railRows, 0)
+  }
 
   /** One plain line inside a page, padded to its width. */
   const noteAt = (value: string) => (
     <Box flexDirection="column">
-      {wrapKeep(value, Math.max(8, columns - SP.inline * 2), 0).map((one, at) => (
-        <Text key={`note-${at}`} color={INK.muted}>{`${' '.repeat(SP.inline)}${one}`}</Text>
+      {wrapKeep(value, Math.max(8, inner - SP.inline * 2), 0).map((one, at) => (
+        <Text key={`note-${at}`} color={inkColor(theme, 'muted')}>{`${' '.repeat(SP.inline)}${one}`}</Text>
       ))}
     </Box>
   )
 
-  /** The tab row: selected plain accent, the rest the engine's bracketed buttons. */
+  /** The tab row: the theme's own label shape, one plain button per tab. */
   const tabBar = (
     <Box flexDirection="row">
       <Text> </Text>
       {TABS.flatMap((one, at) => {
         const isOn = state.tab === one.id
-        const label = columns < 40 ? words.tabs[one.id].short : words.tabs[one.id].label
+        const plainLabel = columns < 40 ? words.tabs[one.id].short : words.tabs[one.id].label
+        const label = tabTextOf(theme, columns, words.tabs[one.id].label, words.tabs[one.id].short, one.hint)
         const pick = () => actions.navigateTab({ ...state, tab: one.id, index: 0, isDetail: false, fullSection: null, path: [] })
 
+        // The engine draws a hotkey only on its own Button, and only as `[ label ]`.
+        // Wide panes keep the 1–4 keys that way; a selected tab, and every tab in
+        // a narrow pane, use the theme's own label shape.
         const node = isOn ? (
           <Button key={`tab-${one.id}`} label={` ${label} `} plain onPress={pick}>
-            <Text color={INK.accent} bold>{label}</Text>
+            <Text
+              color={inkColor(theme, 'accent')}
+              bold
+              underline={theme.layout.tabStyle === 'underline'}
+            >
+              {label}
+            </Text>
           </Button>
-        ) : columns < 56 ? (
-          <Button key={`tab-${one.id}`} label={` ${label} `} plain onPress={pick}>
-            <Text dimColor>{label}</Text>
-          </Button>
+        ) : columns >= 56 ? (
+          <Button key={`tab-${one.id}`} label={` ${plainLabel} `} hotkey={one.hint} dimColor onPress={pick} />
         ) : (
-          <Button key={`tab-${one.id}`} label={` ${label} `} hotkey={one.hint} dimColor onPress={pick} />
+          <Button key={`tab-${one.id}`} label={` ${label} `} plain onPress={pick}>
+            <Text color={inkColor(theme, 'muted')} dimColor>{label}</Text>
+          </Button>
         )
 
         return at === 0 ? [node] : [<Text key={`tab-gap-${one.id}`}> </Text>, node]
       })}
       <Box flexGrow={1} />
-      {columns >= 40 ? <Text color={INK.muted}>{`${items.length} 项`}</Text> : null}
+      {columns >= 40 ? <Text color={inkColor(theme, 'muted')}>{`${items.length} 项`}</Text> : null}
       <Text> </Text>
     </Box>
   )
 
   /** A list page: tabs, rail, rows, footer and the branch rail. */
   const listPage = (rail: RenderElement, body: RenderElement, foot: string, keys: string) => (
-    <Box flexDirection="column">
+    <Box flexDirection="column" width={columns} {...framePropsOf(theme)}>
       {tabBar}
-      <Text color={INK.frame}>{ruleOf(columns)}</Text>
+      <Text color={inkColor(theme, 'frame')}>{themeRuleOf(theme, inner)}</Text>
       {rail}
-      <Text color={INK.frame}>{ruleOf(columns)}</Text>
+      <Text color={inkColor(theme, 'frame')}>{themeRuleOf(theme, inner)}</Text>
       <Box flexDirection="column" flexGrow={1}>{body}</Box>
-      <Text color={INK.frame}>{ruleOf(columns)}</Text>
-      <Text color={INK.muted}>{footerOf(foot, keys, columns)}</Text>
+      <Text color={inkColor(theme, 'frame')}>{themeRuleOf(theme, inner)}</Text>
+      <Text color={inkColor(theme, 'muted')}>{footerOf(foot, keys, inner)}</Text>
       {branchRail()}
     </Box>
   )
@@ -464,6 +514,7 @@ export async function drawPane(
     opts: {
       tag?: string
       tone?: Tone
+      badge?: StatusBadge
       aside?: string
       head?: RenderElement
       onBack: () => Promise<void> | void
@@ -472,27 +523,31 @@ export async function drawPane(
   ) => (
     <Box flexDirection="column" flexGrow={1} position="relative">
       {pageTitleOf(title, columns).map((one, at) => (
-        <Text key={`title-${at}`} color={INK.accent} bold>{`${' '.repeat(SP.inline)}${one}`}</Text>
+        <Text key={`title-${at}`} color={inkColor(theme, 'accent')} bold>{`${' '.repeat(SP.inline)}${one}`}</Text>
       ))}
       {opts.head ?? ((opts.tag === undefined && opts.aside === undefined) ? null : (
         <Box flexDirection="row">
           <Text>{' '.repeat(SP.inline)}</Text>
-          {opts.tag === undefined ? null : <Text color={opts.tone}>{opts.tag}</Text>}
+          {opts.badge !== undefined ? (
+            <Text color={opts.badge.fg} backgroundColor={opts.badge.bg}>{opts.badge.text}</Text>
+          ) : opts.tag === undefined ? null : (
+            <Text color={toneColor(theme, opts.tone)}>{opts.tag}</Text>
+          )}
           <Box flexGrow={1} />
           {opts.aside === undefined ? null : <Text dimColor>{opts.aside}</Text>}
           <Text> </Text>
         </Box>
       ))}
-      <Text color={INK.frame}>{ruleOf(columns)}</Text>
+      <Text color={inkColor(theme, 'frame')}>{themeRuleOf(theme, columns)}</Text>
       <Box flexDirection="column" flexGrow={0} flexShrink={0}>{body}</Box>
       {state.flash == null ? null : (
         <Text
           color={
             state.flash.text.startsWith('已填入')
-              ? 'success'
+              ? toneColor(theme, 'success')
               : state.flash.text.startsWith('已复制')
-                ? 'warning'
-                : 'error'
+                ? toneColor(theme, 'warning')
+                : toneColor(theme, 'error')
           }
         >
           {`${' '.repeat(SP.inline)}${endClip(state.flash.text, Math.max(4, columns - SP.inline))}`}
@@ -515,10 +570,10 @@ export async function drawPane(
     )
     const first = endClip(firstLineOf(one.text), room)
     const tail = [
-      scopeText === '' ? null : <Text key="scope" color={INK.muted}>{scopeText}</Text>,
-      <Text key="count" color={INK.muted}>{countText}</Text>,
-      launchText === '' ? null : <Text key="launch" color={INK.muted}>{launchText}</Text>,
-      askText === '' ? null : <Text key="ask" color="warning">{askText}</Text>,
+      scopeText === '' ? null : <Text key="scope" color={inkColor(theme, 'muted')}>{scopeText}</Text>,
+      <Text key="count" color={inkColor(theme, 'muted')}>{countText}</Text>,
+      launchText === '' ? null : <Text key="launch" color={inkColor(theme, 'muted')}>{launchText}</Text>,
+      askText === '' ? null : <Text key="ask" color={toneColor(theme, 'warning')}>{askText}</Text>,
       showCopy ? (
         <Button
           key={`prompt-copy:${one.id}`}
@@ -532,7 +587,7 @@ export async function drawPane(
       <Text key="gap"> </Text>,
       pending ? (
         <Button key={`prompt-del-ok:${one.id}`} label="删除" plain onPress={() => void actions.confirmDelete(one.id)}>
-          <Text color="error">删除</Text>
+          <Text color={toneColor(theme, 'error')}>删除</Text>
         </Button>
       ) : (
         <Button key={`prompt-del:${one.id}`} label="删除" plain onPress={() => void actions.askDelete(one.id)}>
@@ -572,19 +627,19 @@ export async function drawPane(
     const list = data.prompts.list
     const flash = state.flash?.text
     const tone = flash === undefined
-      ? INK.muted
+      ? inkColor(theme, 'muted')
       : flash.startsWith('已填入')
-        ? 'success'
+        ? toneColor(theme, 'success')
         : flash.startsWith('已复制')
-          ? 'warning'
-          : 'error'
+          ? toneColor(theme, 'warning')
+          : toneColor(theme, 'error')
     const foot = endClip(flash ?? `${list.length} 条 · 点行发射`, Math.max(4, columns - SP.inline))
 
     return quietPage('prompt 收藏', (
       <Box flexDirection="column">
         {data.prompts.error === undefined ? null : noteAt(data.prompts.error)}
         {list.length === 0 ? noteAt('还没有收藏。用 /panel-prompt-add 添加。') : list.map(one => promptRow(one))}
-        <Text color={INK.frame}>{ruleOf(columns)}</Text>
+        <Text color={inkColor(theme, 'frame')}>{themeRuleOf(theme, columns)}</Text>
         <Text color={tone}>{`${' '.repeat(SP.inline)}${foot}`}</Text>
       </Box>
     ), {
@@ -597,21 +652,19 @@ export async function drawPane(
   const statusRail = () => {
     const compact = columns < 56
     const gap = compact ? ' ' : '  '
-    const entries: { key: Group | 'all'; label: string; count: number; tone?: Tone }[] = [
-      { key: 'all', label: '全部', count: all.length },
-      ...GROUP_ORDER.map(group => ({
-        key: group,
-        label: STATUS_TAG[group].short,
-        count: counts.get(group) ?? 0,
-        tone: STATUS_TAG[group].tone as Tone | undefined,
-      })),
+    const entries: { key: Group | 'all'; count: number }[] = [
+      { key: 'all', count: all.length },
+      ...GROUP_ORDER.map(group => ({ key: group, count: counts.get(group) ?? 0 })),
     ]
-    const used = columns - SP.inline
+    const used = inner - SP.inline
     let width = 0
     const nodes: RenderElement[] = []
 
     for (const one of entries) {
-      const text = `${one.label}${compact ? '' : ' '}${one.count}`
+      const badge = one.key === 'all'
+        ? { text: '全部', fg: inkColor(theme, 'muted'), bg: undefined }
+        : statusBadgeFor(theme, one.key, data.lang, badgeModeOf(columns))
+      const text = `${badge.text}${compact ? '' : ' '}${one.count}`
       const add = cellsOf(text) + (nodes.length === 0 ? 0 : cellsOf(gap))
 
       if (width + add > used) {
@@ -623,7 +676,7 @@ export async function drawPane(
       nodes.push(...(nodes.length === 0 ? [] : [<Text key={`rail-gap-${one.key}`}>{gap}</Text>]), (
         <Button
           key={`rail-${one.key}`}
-          label={`${one.label} ${one.count}`}
+          label={`${badge.text} ${one.count}`}
           plain
           onPress={() => void actions.setView({
             ...state,
@@ -634,8 +687,8 @@ export async function drawPane(
           })}
         >
           <Text bold={selected}>
-            <Text color={one.tone}>{one.label}</Text>
-            <Text color={INK.muted}>{compact ? '' : ' '}{one.count}</Text>
+            <Text color={badge.fg} backgroundColor={badge.bg}>{badge.text}</Text>
+            <Text color={inkColor(theme, 'muted')}>{compact ? '' : ' '}{one.count}</Text>
           </Text>
         </Button>
       ))
@@ -674,15 +727,15 @@ export async function drawPane(
       <Box flexDirection="row">
         <Text>{' '.repeat(SP.inline)}</Text>
         <Button key="filter-repo" label={repo === 'all' ? '仓库 全部' : `仓库 ${repo}`} plain onPress={cycleRepo}>
-          <Text color={repo === 'all' ? INK.muted : INK.accent}>{`仓库 ${repo === 'all' ? '全部' : repo}`}</Text>
+          <Text color={repo === 'all' ? inkColor(theme, 'muted') : inkColor(theme, 'accent')}>{`仓库 ${repo === 'all' ? '全部' : repo}`}</Text>
         </Button>
-        <Text color={INK.frame}>{'  ·  '}</Text>
+        <Text color={inkColor(theme, 'frame')}>{'  ·  '}</Text>
         <Button key="filter-since" label={`时间 ${SINCE_LABEL[since]}`} plain onPress={cycleSince}>
-          <Text color={since === 'all' ? INK.muted : INK.accent}>{`时间 ${SINCE_LABEL[since]}`}</Text>
+          <Text color={since === 'all' ? inkColor(theme, 'muted') : inkColor(theme, 'accent')}>{`时间 ${SINCE_LABEL[since]}`}</Text>
         </Button>
         {narrowed ? (
           <Button key="filter-clear" label="清除" plain onPress={() => set({ repo: 'all', since: 'all' })}>
-            <Text color={INK.muted}>{'  清除'}</Text>
+            <Text color={inkColor(theme, 'muted')}>{'  清除'}</Text>
           </Button>
         ) : null}
       </Box>
@@ -699,7 +752,7 @@ export async function drawPane(
       { key: 'broken', label: '异常', count: tally.broken },
       { key: 'stale', label: '陈旧', count: tally.stale },
     ].filter(one => one.count > 0)
-    const used = columns - SP.inline
+    const used = inner - SP.inline
     let width = 0
     const nodes: RenderElement[] = []
 
@@ -712,8 +765,8 @@ export async function drawPane(
       }
 
       width += add
-      nodes.push(...(nodes.length === 0 ? [] : [<Text key={`closeout-gap-${one.key}`} color={INK.frame}>{' · '}</Text>]), (
-        <Text key={`closeout-${one.key}`} color={INK.muted}>{text}</Text>
+      nodes.push(...(nodes.length === 0 ? [] : [<Text key={`closeout-gap-${one.key}`} color={inkColor(theme, 'frame')}>{' · '}</Text>]), (
+        <Text key={`closeout-${one.key}`} color={inkColor(theme, 'muted')}>{text}</Text>
       ))
     }
 
@@ -736,6 +789,10 @@ export async function drawPane(
         return actions.navigate({ ...state, path: ['sounds'], index: 0, isDetail: false })
       }
 
+      if (item.id === 'more-theme') {
+        return actions.openTheme({ ...state, path: ['theme'], index: 0, isDetail: false })
+      }
+
       return actions.openEditor({ ...state, path: ['editor'], index: 0, isDetail: false })
     }
 
@@ -744,9 +801,14 @@ export async function drawPane(
         <Button key={`more:${item.id}`} plain label={item.line} onPress={() => void open()}>
           <Text wrap="truncate-end">
             <Text>{' '.repeat(SP.inline)}</Text>
-            <Text color={at === index ? INK.accent : undefined}>{at === index ? '▸ ' : '  '}</Text>
+            <Text color={at === index ? inkColor(theme, 'accent') : undefined}>{at === index ? `${theme.glyphs.activeMarker} ` : '  '}</Text>
             <Text bold={at === index}>{item.name ?? item.line}</Text>
-            {item.id === 'more-editor' ? <Text color={INK.muted}>{`  ${data.editor.current}`}</Text> : null}
+            {item.id === 'more-editor' ? <Text color={inkColor(theme, 'muted')}>{`  ${data.editor.current}`}</Text> : null}
+            {item.id === 'more-theme' ? (
+              <Text color={inkColor(theme, 'muted')}>
+                {`  ${THEME_LIST.find(one => one.id === data.theme.id)?.label[data.lang] ?? ''}`}
+              </Text>
+            ) : null}
           </Text>
         </Button>
       </Box>
@@ -769,7 +831,7 @@ export async function drawPane(
 
     // The context reading is a door of its own, so the rail is a row of parts: the
     // session's own words, then CTX, then the quota windows and the cost.
-    const room = columns - SP.inline - cellsOf('会话') - SP.inline
+    const room = inner - SP.inline - cellsOf('会话') - SP.inline
     const rail = railOf(base, narrow, reading, data.meter, room)
     // What the row says, without the fixed `会话` tag: the tag is drawn by the button
     // but is not part of the measured body, so a test can hold it to the page width.
@@ -781,8 +843,8 @@ export async function drawPane(
           <Text>{' '.repeat(SP.inline)}</Text>
           <Button key="stat-models" label={label} plain onPress={() => void actions.navigate({ ...state, path: [STATS_KEYS.models], index: 0, isDetail: false })}>
             <Text>
-              <Text color={INK.accent}>会话</Text>
-              <Text color={INK.muted}>{`  ${rail.head}`}</Text>
+              <Text color={inkColor(theme, 'accent')}>会话</Text>
+              <Text color={inkColor(theme, 'muted')}>{`  ${rail.head}`}</Text>
             </Text>
           </Button>
           {rail.parts.map(one => one.key === 'ctx' ? (
@@ -794,11 +856,11 @@ export async function drawPane(
             >
               <Text>
                 <Text>{' · '}</Text>
-                <Text color={one.tone}>{`CTX ${reading.text}`}</Text>
+                <Text color={toneColor(theme, one.tone)}>{`CTX ${reading.text}`}</Text>
               </Text>
             </Button>
           ) : (
-            <Text key={`stat-${one.key}`} color={one.tone}>{one.text}</Text>
+            <Text key={`stat-${one.key}`} color={toneColor(theme, one.tone)}>{one.text}</Text>
           ))}
         </Box>
         {rows < 20 ? null : (
@@ -811,33 +873,33 @@ export async function drawPane(
               onPress={() => void actions.navigate({ ...state, path: [STATS_KEYS.tools], index: 0, isDetail: false })}
             >
               <Text>
-                <Text color={INK.accent}>工具</Text>
-                <Text color={INK.muted}>{columns < 40 ? ` ${stats.toolCalls} 次` : ` ${stats.toolKinds} 种 · ${stats.toolCalls} 次`}</Text>
+                <Text color={inkColor(theme, 'accent')}>工具</Text>
+                <Text color={inkColor(theme, 'muted')}>{columns < 40 ? ` ${stats.toolCalls} 次` : ` ${stats.toolKinds} 种 · ${stats.toolCalls} 次`}</Text>
               </Text>
             </Button>
             {columns < 56 ? null : (
               <>
-                <Text color={INK.frame}>{'  ·  '}</Text>
+                <Text color={inkColor(theme, 'frame')}>{'  ·  '}</Text>
                 <Button key="stat-commands" label={`命令 ${stats.commandCalls} 次`} plain onPress={() => void actions.navigate({ ...state, path: [STATS_KEYS.commands], index: 0, isDetail: false })}>
                   <Text>
-                    <Text color={INK.accent}>命令</Text>
-                    <Text color={INK.muted}>{` ${stats.commandCalls} 次`}</Text>
+                    <Text color={inkColor(theme, 'accent')}>命令</Text>
+                    <Text color={inkColor(theme, 'muted')}>{` ${stats.commandCalls} 次`}</Text>
                   </Text>
                 </Button>
               </>
             )}
             {failures === 0 || columns < 40 ? null : (
               <>
-                <Text color={INK.frame}>{'  ·  '}</Text>
+                <Text color={inkColor(theme, 'frame')}>{'  ·  '}</Text>
                 <Button key="stat-failures" label={`失败 ${failures} 次`} plain onPress={() => void actions.navigate({ ...state, path: ['failures'], index: 0, isDetail: false })}>
                   <Text>
-                    <Text color={INK.accent}>失败</Text>
-                    <Text color={INK.muted}>{` ${failures} 次`}</Text>
+                    <Text color={inkColor(theme, 'accent')}>失败</Text>
+                    <Text color={inkColor(theme, 'muted')}>{` ${failures} 次`}</Text>
                   </Text>
                 </Button>
               </>
             )}
-            <Text color={INK.frame}>{columns < 40 ? ' · ' : '  ·  '}</Text>
+            <Text color={inkColor(theme, 'frame')}>{columns < 40 ? ' · ' : '  ·  '}</Text>
             <Button
               key="stat-mcp"
               label={`MCP ${stored.calls.length} 次`}
@@ -845,8 +907,8 @@ export async function drawPane(
               onPress={() => void actions.navigate({ ...state, path: ['mcp'], index: 0, isDetail: false })}
             >
               <Text>
-                <Text color={INK.accent}>MCP</Text>
-                <Text color={INK.muted}>{` ${stored.calls.length} 次`}</Text>
+                <Text color={inkColor(theme, 'accent')}>MCP</Text>
+                <Text color={inkColor(theme, 'muted')}>{` ${stored.calls.length} 次`}</Text>
               </Text>
             </Button>
           </Box>
@@ -858,7 +920,7 @@ export async function drawPane(
   /** A one-line rail for MCP and sounds. */
   const plainRail = (text: string) => (
     <Box flexDirection="row">
-      <Text color={INK.muted}>{`${' '.repeat(SP.inline)}${text}`}</Text>
+      <Text color={inkColor(theme, 'muted')}>{`${' '.repeat(SP.inline)}${text}`}</Text>
     </Box>
   )
 
@@ -866,7 +928,7 @@ export async function drawPane(
   const listRow = (item: Item, at: number) => {
     const selected = at === index
     const cols = listColsOf(columns)
-    const widths = widthsOf(cols, columns - SP.inline)
+    const widths = widthsOf(cols, inner - SP.inline)
     const at0 = (key: string) => cols.findIndex(one => one.key === key)
     const cell = (key: string, value: string) => {
       const pos = at0(key)
@@ -874,7 +936,8 @@ export async function drawPane(
       return pos === -1 ? '' : padCells(endClip(value, widths[pos] ?? 1), widths[pos] ?? 1)
     }
     const gap = ' '.repeat(SP.group)
-    const tag = cell('tag', tagOf(item.group ?? 'bare', columns))
+    const badge = statusBadgeFor(theme, item.group ?? 'bare', data.lang, badgeModeOf(columns))
+    const tag = cell('tag', badge.text)
     const done = cell('done', item.done ?? '—')
     const age = cell('age', item.age ?? '')
     const repo = cell('repo', item.repo ?? '')
@@ -886,10 +949,10 @@ export async function drawPane(
         <Button key={`row-${item.id}`} plain label={item.line} onPress={() => void actions.navigate({ ...state, index: at, isDetail: true })}>
           <Text wrap="truncate-end">
             <Text>{' '.repeat(SP.inline)}</Text>
-            <Text color={selected ? INK.accent : undefined}>{selected ? '▸ ' : '  '}</Text>
+            <Text color={selected ? inkColor(theme, 'accent') : undefined}>{selected ? `${theme.glyphs.activeMarker} ` : '  '}</Text>
             <Text>{gap}</Text>
-            <Text color={item.tone}>{tag}</Text>
-            <Text color={INK.muted}>{middle}</Text>
+            <Text color={badge.fg} backgroundColor={badge.bg}>{tag}</Text>
+            <Text color={inkColor(theme, 'muted')}>{middle}</Text>
             <Text bold={selected}>{name}</Text>
           </Text>
         </Button>
@@ -901,7 +964,7 @@ export async function drawPane(
   const convRow = (item: Item, at: number) => {
     const selected = at === index
     const cols = convColsOf(columns)
-    const widths = widthsOf(cols, columns - SP.inline)
+    const widths = widthsOf(cols, inner - SP.inline)
     const time = padCells(endClip(item.time ?? '', widths[2] ?? 5), widths[2] ?? 5)
     const hint = item.hint === undefined ? '' : ` · ${item.hint}`
     const summary = endClip(item.summary ?? item.line, Math.max(1, (widths[3] ?? 1) - cellsOf(hint)))
@@ -912,12 +975,12 @@ export async function drawPane(
         <Button key={`row-${item.id}`} plain label={item.line} onPress={() => void actions.navigate({ ...state, index: at, isDetail: true })}>
           <Text wrap="truncate-end">
             <Text>{' '.repeat(SP.inline)}</Text>
-            <Text color={selected ? INK.accent : undefined}>{selected ? '▸ ' : '  '}</Text>
+            <Text color={selected ? inkColor(theme, 'accent') : undefined}>{selected ? `${theme.glyphs.activeMarker} ` : '  '}</Text>
             <Text>{gap}</Text>
-            <Text color={item.tone}>{padCells(item.tag ?? '输入', tagWidth(columns))}</Text>
-            <Text color={INK.muted}>{`${gap}${time}${gap}`}</Text>
+            <Text color={toneColor(theme, item.tone)}>{padCells(item.tag ?? '输入', tagWidth(columns))}</Text>
+            <Text color={inkColor(theme, 'muted')}>{`${gap}${time}${gap}`}</Text>
             <Text bold={selected}>{summary}</Text>
-            {hint === '' ? null : <Text color={INK.muted}>{hint}</Text>}
+            {hint === '' ? null : <Text color={inkColor(theme, 'muted')}>{hint}</Text>}
           </Text>
         </Button>
       </Box>
@@ -927,7 +990,7 @@ export async function drawPane(
   /** One roster row: status, type, task, parent, how long it ran, its tools. */
   const agentRow = (item: Item, at: number) => {
     const selected = at === index
-    const curW = selected ? cellsOf('▸ ') : 2
+    const curW = selected ? cellsOf(`${theme.glyphs.activeMarker} `) : 2
     const tagW = tagWidth(columns)
     const typeW = columns >= 40 ? 12 : 0
     const parentW = columns >= 56 ? 14 : 0
@@ -944,28 +1007,34 @@ export async function drawPane(
       (parentW === 0 ? 0 : parentW + SP.group) +
       (ageW === 0 ? 0 : ageW + SP.group) +
       cellsOf(tools)
-    const descW = Math.max(1, columns - fixed)
+    const descW = Math.max(1, inner - fixed)
     const desc = padCells(endClip(item.summary ?? '', descW), descW)
-    const tagText = columns < 48 ? (item.tag ?? '').slice(0, 1) : (item.tag ?? '')
+    const badge = item.status === undefined
+      ? undefined
+      : agentBadgeFor(theme, item.status, data.lang, badgeModeOf(columns), item.tag ?? '')
 
     return (
       <Box key={`agent-${item.id}`} flexDirection="row">
         <Button key={`row-${item.id}`} plain label={item.line} onPress={() => void actions.openAgent({ ...state, index: at, isDetail: true }, item.id)}>
           <Text wrap="truncate-end">
             <Text>{' '.repeat(SP.inline)}</Text>
-            <Text color={selected ? INK.accent : undefined}>{selected ? '▸ ' : '  '}</Text>
+            <Text color={selected ? inkColor(theme, 'accent') : undefined}>{selected ? `${theme.glyphs.activeMarker} ` : '  '}</Text>
             <Text>{' '.repeat(SP.group)}</Text>
-            <Text color={item.tone}>{padCells(endClip(tagText, tagW), tagW)}</Text>
+            {badge === undefined ? (
+              <Text color={toneColor(theme, item.tone)}>{padCells(endClip(item.tag ?? '', tagW), tagW)}</Text>
+            ) : (
+              <Text color={badge.fg} backgroundColor={badge.bg}>{padCells(endClip(badge.text, tagW), tagW)}</Text>
+            )}
             <Text>{' '.repeat(SP.group)}</Text>
             {typeW === 0 ? null : <Text>{padCells(endClip(item.name ?? '', typeW), typeW)}</Text>}
             {typeW === 0 ? null : <Text>{' '.repeat(SP.group)}</Text>}
             <Text bold={selected}>{desc}</Text>
             <Text>{' '.repeat(SP.group)}</Text>
-            {parentW === 0 ? null : <Text color={INK.muted}>{padCells(endClip(item.repo ?? '—', parentW), parentW)}</Text>}
+            {parentW === 0 ? null : <Text color={inkColor(theme, 'muted')}>{padCells(endClip(item.repo ?? '—', parentW), parentW)}</Text>}
             {parentW === 0 ? null : <Text>{' '.repeat(SP.group)}</Text>}
-            {ageW === 0 ? null : <Text color={INK.muted}>{padCells(item.age ?? '', ageW)}</Text>}
+            {ageW === 0 ? null : <Text color={inkColor(theme, 'muted')}>{padCells(item.age ?? '', ageW)}</Text>}
             {ageW === 0 ? null : <Text>{' '.repeat(SP.group)}</Text>}
-            <Text color={INK.muted}>{tools}</Text>
+            <Text color={inkColor(theme, 'muted')}>{tools}</Text>
           </Text>
         </Button>
       </Box>
@@ -977,7 +1046,7 @@ export async function drawPane(
     const selected = at === index
     const previewCol = columns >= 40 ? 8 : 2
     const rowCols = soundColsOf(columns - previewCol - SP.group)
-    const widths = widthsOf(rowCols, columns - previewCol - SP.group - SP.inline)
+    const widths = widthsOf(rowCols, inner - previewCol - SP.group - SP.inline)
     const name = padCells(endClip(item.name ?? item.line, widths[2] ?? 1), widths[2] ?? 1)
     const tag = padCells(item.tag ?? '关', tagWidth(columns))
     const gap = ' '.repeat(SP.group)
@@ -992,10 +1061,10 @@ export async function drawPane(
         <Button key={item.id} plain label={item.line} onPress={() => void actions.toggleSound(key)}>
           <Text wrap="truncate-end">
             <Text>{' '.repeat(SP.inline)}</Text>
-            <Text color={selected ? INK.accent : undefined}>{selected ? '▸ ' : '  '}</Text>
+            <Text color={selected ? inkColor(theme, 'accent') : undefined}>{selected ? `${theme.glyphs.activeMarker} ` : '  '}</Text>
             <Text>{gap}</Text>
-            <Text color={item.tone}>{tag}</Text>
-            <Text color={INK.muted}>{gap}</Text>
+            <Text color={toneColor(theme, item.tone)}>{tag}</Text>
+            <Text color={inkColor(theme, 'muted')}>{gap}</Text>
             <Text bold={selected}>{name}</Text>
           </Text>
         </Button>
@@ -1015,12 +1084,12 @@ export async function drawPane(
 
   /** The branch rail: no card, one repo a row, the preview at the right. */
   const branchRail = () => {
-    if (branches.length === 0) {
+    if (!showBranchRail || branches.length === 0) {
       return null
     }
 
     const nameW = columns >= 56 ? 14 : 9
-    const limit = columns < 40 ? 1 : 3
+    const limit = branchLimitOf(rows, columns)
     const shown = state.isBranchOpen === true ? branches : branches.slice(0, limit)
     const isCut = state.isBranchOpen !== true && branches.length > limit
 
@@ -1032,16 +1101,16 @@ export async function drawPane(
           const dirty = one.changes > 0
           const prefix = at === 0 ? `${' '.repeat(SP.inline)}分支  ` : ' '.repeat(SP.inline + 4 + 2)
           const name = clipBranch(label, nameW)
-          const branchW = Math.max(6, columns - cellsOf(prefix) - 1 - 1 - nameW - SP.group - (dirty ? cellsOf(` +${one.changes}`) + SP.group + 4 : SP.group))
+          const branchW = Math.max(6, inner - cellsOf(prefix) - 1 - 1 - nameW - SP.group - (dirty ? cellsOf(` +${one.changes}`) + SP.group + 4 : SP.group))
           const branch = fitBranch(one.branch, branchW)
 
           return (
             <Box key={`branch-${one.name}`} flexDirection="row">
-              <Text color={INK.muted}>{prefix}</Text>
-              <Text color={isOwn ? INK.accent : INK.frame}>{isOwn ? '*' : '|'}</Text>
-              <Text color={INK.muted}>{` ${padCells(name, nameW)}${' '.repeat(SP.group)}`}</Text>
+              <Text color={inkColor(theme, 'muted')}>{prefix}</Text>
+              <Text color={isOwn ? inkColor(theme, 'accent') : inkColor(theme, 'frame')}>{isOwn ? '*' : '|'}</Text>
+              <Text color={inkColor(theme, 'muted')}>{` ${padCells(name, nameW)}${' '.repeat(SP.group)}`}</Text>
               <Text>{branch}</Text>
-              {dirty ? <Text color="warning">{` +${one.changes}`}</Text> : null}
+              {dirty ? <Text color={toneColor(theme, 'warning')}>{` +${one.changes}`}</Text> : null}
               <Box flexGrow={1} />
               {dirty ? (
                 <Button
@@ -1059,7 +1128,7 @@ export async function drawPane(
         })}
         {isCut ? (
           <Box flexDirection="row">
-            <Text color={INK.muted}>{`${' '.repeat(SP.inline)}… 还有 ${branches.length - limit} 个仓库`}</Text>
+            <Text color={inkColor(theme, 'muted')}>{`${' '.repeat(SP.inline)}… 还有 ${branches.length - limit} 个仓库`}</Text>
             <Box flexGrow={1} />
             <Button key="branch-all" label="查看全部" plain onPress={() => void actions.setView({ ...state, isBranchOpen: true })}>
               <Text dimColor>{'查看全部'}</Text>
@@ -1069,7 +1138,7 @@ export async function drawPane(
         ) : null}
         {state.isBranchOpen === true && branches.length > limit ? (
           <Box flexDirection="row">
-            <Text color={INK.muted}>{`${' '.repeat(SP.inline)}共 ${branches.length} 个仓库`}</Text>
+            <Text color={inkColor(theme, 'muted')}>{`${' '.repeat(SP.inline)}共 ${branches.length} 个仓库`}</Text>
             <Box flexGrow={1} />
             <Button key="branch-all" label="收起" plain onPress={() => void actions.setView({ ...state, isBranchOpen: false })}>
               <Text dimColor>{'收起'}</Text>
@@ -1095,7 +1164,7 @@ export async function drawPane(
           {wrapKeep(row.label, Math.max(8, columns - SP.inline), 0).map((line, at) => (
             <Text key={`breakdown-${row.label}-${at}`}>{`${' '.repeat(SP.inline)}${line}`}</Text>
           ))}
-          <Text color={INK.muted}>{`${' '.repeat(SP.inline)}${tail}`}</Text>
+          <Text color={inkColor(theme, 'muted')}>{`${' '.repeat(SP.inline)}${tail}`}</Text>
         </Box>
       )
     }
@@ -1133,14 +1202,14 @@ export async function drawPane(
         {isMissing ? null : (
           <>
             {store.rows.map(row => breakdownLine(row, false))}
-            <Text color={INK.frame}>{ruleOf(columns)}</Text>
+            <Text color={inkColor(theme, 'frame')}>{themeRuleOf(theme, columns)}</Text>
             {breakdownLine({ label: '合计', tokens: store.total.tokens, percent: store.total.percent }, true)}
           </>
         )}
         <Box flexDirection="row">
           <Text>{' '.repeat(SP.inline)}</Text>
           <Button key="breakdown-refresh" label="刷新" plain onPress={() => void actions.refreshBreakdown()}>
-            <Text color={INK.accent}>刷新</Text>
+            <Text color={inkColor(theme, 'accent')}>刷新</Text>
           </Button>
         </Box>
       </Box>
@@ -1158,8 +1227,8 @@ export async function drawPane(
     return quietPage('提示音', (
       <Box flexDirection="column">
         {items.map((item, at) => soundRow(item, at))}
-        <Text color={INK.frame}>{ruleOf(columns)}</Text>
-        <Text color={INK.muted}>{`${' '.repeat(SP.inline)}${items.length} 项 · 点行开关 · 试听`}</Text>
+        <Text color={inkColor(theme, 'frame')}>{themeRuleOf(theme, columns)}</Text>
+        <Text color={inkColor(theme, 'muted')}>{`${' '.repeat(SP.inline)}${items.length} 项 · 点行开关 · 试听`}</Text>
       </Box>
     ), {
       onBack: () => actions.navigate({ ...state, path: [], index: 0, isDetail: false }),
@@ -1184,7 +1253,7 @@ export async function drawPane(
               <Button key={`editor-option:${option}`} label={option} plain onPress={() => void actions.chooseEditor(option)}>
                 <Text wrap="truncate-end">
                   <Text>{' '.repeat(SP.inline)}</Text>
-                  <Text color={isOn ? INK.accent : undefined}>{isOn ? '▸ ' : '  '}</Text>
+                  <Text color={isOn ? inkColor(theme, 'accent') : undefined}>{isOn ? `${theme.glyphs.activeMarker} ` : '  '}</Text>
                   <Text bold={isOn}>{option}</Text>
                 </Text>
               </Button>
@@ -1195,6 +1264,72 @@ export async function drawPane(
     ), {
       onBack: () => actions.navigate({ ...state, path: [], index: 0, isDetail: false }),
       isScrollable: rowsOf.length + 2 > rows,
+    })
+  }
+
+  /** The theme page: three themes, a surface choice, and what a write left behind. */
+  const themePage = () => {
+    const currentId = data.theme.id
+    const choice = data.theme.surfaceChoice
+    const surfaces = ['auto', 'dark', 'light'] as const
+
+    return quietPage(words.theme.title, (
+      <Box flexDirection="column">
+        {THEME_LIST.map(one => {
+          const isOn = one.id === currentId
+          const name = one.label[data.lang]
+
+          return (
+            <Box key={`theme-${one.id}`} flexDirection="row">
+              <Button
+                key={`theme-choice:${one.id}`}
+                label={name}
+                plain
+                onPress={() => void actions.chooseTheme(one.id)}
+              >
+                <Text wrap="truncate-end">
+                  <Text>{' '.repeat(SP.inline)}</Text>
+                  <Text color={isOn ? inkColor(theme, 'accent') : inkColor(theme, 'muted')}>
+                    {isOn ? `${theme.glyphs.activeMarker} ` : '  '}
+                  </Text>
+                  <Text bold={isOn} color={isOn ? inkColor(theme, 'accent') : undefined}>{name}</Text>
+                </Text>
+              </Button>
+            </Box>
+          )
+        })}
+        <Text color={inkColor(theme, 'frame')}>{themeRuleOf(theme, columns)}</Text>
+        <Text color={inkColor(theme, 'accent')} bold>{`${' '.repeat(SP.inline)}${words.theme.surface}`}</Text>
+        <Box flexDirection="row">
+          <Text>{' '.repeat(SP.inline)}</Text>
+          {surfaces.map((key, at) => (
+            <Box key={`surface-${key}`} flexDirection="row">
+              {at === 0 ? null : <Text> </Text>}
+              <Button
+                key={`surface-choice:${key}`}
+                label={words.theme.surfaceNames[key]}
+                plain
+                onPress={() => void actions.chooseSurface(key)}
+              >
+                <Text
+                  color={choice === key ? inkColor(theme, 'accent') : inkColor(theme, 'muted')}
+                  bold={choice === key}
+                >
+                  {choice === key ? `${theme.glyphs.activeMarker} ` : ''}
+                  {words.theme.surfaceNames[key]}
+                </Text>
+              </Button>
+            </Box>
+          ))}
+        </Box>
+        <Text color={inkColor(theme, 'muted')}>{`${' '.repeat(SP.inline)}${words.theme.hint}`}</Text>
+        {data.theme.error === null ? null : (
+          <Text color={toneColor(theme, 'error')}>{`${' '.repeat(SP.inline)}${data.theme.error}`}</Text>
+        )}
+      </Box>
+    ), {
+      onBack: () => actions.navigate({ ...state, path: [], index: 0, isDetail: false }),
+      isScrollable: THEME_LIST.length + 5 > rows,
     })
   }
 
@@ -1223,11 +1358,11 @@ export async function drawPane(
         {lines.flatMap((line, at) => {
           if (line.startsWith(SECTION_HEAD)) {
             return [
-              <Text key={`mcp-call-head-${at}`} color={INK.accent} bold>{`${' '.repeat(SP.inline)}${line.slice(SECTION_HEAD.length)}`}</Text>,
+              <Text key={`mcp-call-head-${at}`} color={inkColor(theme, 'accent')} bold>{`${' '.repeat(SP.inline)}${line.slice(SECTION_HEAD.length)}`}</Text>,
             ]
           }
 
-          return sectionLine(line, Text, columns).map((one, k) => <Box key={`mcp-call-${at}-${k}`}>{one}</Box>)
+          return sectionLine(theme, line, Text, columns).map((one, k) => <Box key={`mcp-call-${at}-${k}`}>{one}</Box>)
         })}
       </Box>
     ), {
@@ -1241,6 +1376,10 @@ export async function drawPane(
 
 
   // ------------------------------------------------------------------ more
+
+  if (state.tab === 'more' && state.path[0] === 'theme') {
+    return themePage()
+  }
 
   if (state.tab === 'more' && state.path[0] === 'prompts') {
     return promptsPage()
@@ -1303,7 +1442,7 @@ export async function drawPane(
             plain
             onPress={() => void actions.navigate({ ...state, fullSection: null })}
           >
-            <Text color={isFull ? INK.muted : INK.accent} bold={!isFull}>{'变更'}</Text>
+            <Text color={isFull ? inkColor(theme, 'muted') : inkColor(theme, 'accent')} bold={!isFull}>{'变更'}</Text>
           </Button>
           <Text> </Text>
           <Button
@@ -1312,11 +1451,11 @@ export async function drawPane(
             plain
             onPress={() => void actions.navigate({ ...state, fullSection: 'file' as PaneState['fullSection'] })}
           >
-            <Text color={isFull ? INK.accent : INK.muted} bold={isFull}>{'整个文件'}</Text>
+            <Text color={isFull ? inkColor(theme, 'accent') : inkColor(theme, 'muted')} bold={isFull}>{'整个文件'}</Text>
           </Button>
           <Box flexGrow={1} />
-          {group === undefined ? null : <Text color="success">{`+${group.added}`}</Text>}
-          {group === undefined ? null : <Text color="error">{` -${group.removed}`}</Text>}
+          {group === undefined ? null : <Text color={toneColor(theme, 'success')}>{`+${group.added}`}</Text>}
+          {group === undefined ? null : <Text color={toneColor(theme, 'error')}>{` -${group.removed}`}</Text>}
           <Text> </Text>
         </Box>
       )
@@ -1324,7 +1463,7 @@ export async function drawPane(
       return quietPage(group?.rel ?? '改动详情', (
         <Box flexDirection="column">
           {body.trim() === '' ? (
-            <Text color={INK.muted}>{`${' '.repeat(SP.inline)}${group?.isNew === true ? '（新文件，内容为空）' : '（新文件，没有可显示的行）'}`}</Text>
+            <Text color={inkColor(theme, 'muted')}>{`${' '.repeat(SP.inline)}${group?.isNew === true ? '（新文件，内容为空）' : '（新文件，没有可显示的行）'}`}</Text>
           ) : (
             Code({
               source: body,
@@ -1359,9 +1498,9 @@ export async function drawPane(
               onPress={() => void actions.navigate({ ...state, index: at, isDetail: true, path: [], fullSection: null })}
             >
               <Text wrap="truncate-end">
-                <Text color={at === state.index ? INK.accent : undefined}>{at === state.index ? '▸ ' : '  '}</Text>
+                <Text color={at === state.index ? inkColor(theme, 'accent') : undefined}>{at === state.index ? `${theme.glyphs.activeMarker} ` : '  '}</Text>
                 <Text>{`${' '.repeat(SP.inline)}${endClip(one.rel, Math.max(10, columns - 24 - extraOf(one)))}`}</Text>
-                {countsText(Text, one)}
+                {countsText(theme, Text, one)}
               </Text>
             </Button>
             {data.editor.current === '终端内' ? null : (
@@ -1377,7 +1516,7 @@ export async function drawPane(
           </Box>
         ))}
         {hidden > 0 ? (
-          <Text color={INK.muted}>{`${' '.repeat(SP.inline)}… 还有 ${hidden} 个文件`}</Text>
+          <Text color={inkColor(theme, 'muted')}>{`${' '.repeat(SP.inline)}… 还有 ${hidden} 个文件`}</Text>
         ) : null}
       </Box>
     ), {
@@ -1404,11 +1543,11 @@ export async function drawPane(
           {call.lines.flatMap((line, at) => {
             if (line.startsWith(SECTION_HEAD)) {
               return [
-                <Text key={`call-head-${at}`} color={INK.accent} bold>{`${' '.repeat(SP.inline)}${line.slice(SECTION_HEAD.length)}`}</Text>,
+                <Text key={`call-head-${at}`} color={inkColor(theme, 'accent')} bold>{`${' '.repeat(SP.inline)}${line.slice(SECTION_HEAD.length)}`}</Text>,
               ]
             }
 
-            return sectionLine(line, Text, columns).map((one, k) => <Box key={`call-${at}-${k}`}>{one}</Box>)
+            return sectionLine(theme, line, Text, columns).map((one, k) => <Box key={`call-${at}-${k}`}>{one}</Box>)
           })}
         </Box>
       ), {
@@ -1437,8 +1576,8 @@ export async function drawPane(
               onPress={() => void actions.navigate({ ...state, index: row, path: [...state.path, item.pathKey ?? item.id] })}
             >
               <Text wrap="truncate-end">
-                <Text color={INK.accent}>{row === at ? '▸ ' : '  '}</Text>
-                <Text color={INK.muted}>{`${' '.repeat(SP.inline)}${item.line}${item.hint === undefined ? '' : ` · ${item.hint}`}`}</Text>
+                <Text color={inkColor(theme, 'accent')}>{row === at ? `${theme.glyphs.activeMarker} ` : '  '}</Text>
+                <Text color={inkColor(theme, 'muted')}>{`${' '.repeat(SP.inline)}${item.line}${item.hint === undefined ? '' : ` · ${item.hint}`}`}</Text>
               </Text>
             </Button>
           </Box>
@@ -1489,15 +1628,15 @@ export async function drawPane(
 
     return quietPage(open.summary ?? '（续轮）', (
       <Box flexDirection="column">
-        {open.sections.lead.flatMap((line, at) => fieldLine(line, Text, columns).map((one, k) => <Box key={`lead-${at}-${k}`}>{one}</Box>))}
+        {open.sections.lead.flatMap((line, at) => fieldLine(theme, line, Text, columns).map((one, k) => <Box key={`lead-${at}-${k}`}>{one}</Box>))}
         {open.sections.sections.map(body => (
-          <SectionBody key={body.key} body={body} rows={rows} columns={columns} Box={Box} Text={Text} Button={Button} onOpen={actions.showSection} />
+          <SectionBody key={body.key} body={body} theme={theme} rows={rows} columns={columns} Box={Box} Text={Text} Button={Button} onOpen={actions.showSection} />
         ))}
         {open.sections.tail.map((line, at) => {
           if (line === TOOLS_ROW) {
             return (
               <Box key={`tail-${at}`} flexDirection="row" flexWrap="wrap">
-                <Text color={INK.muted}>{`${' '.repeat(SP.inline)}`}</Text>
+                <Text color={inkColor(theme, 'muted')}>{`${' '.repeat(SP.inline)}`}</Text>
                 {open.sections?.tools.map(tool => (
                   <Button
                     key={`tool-${tool.id}`}
@@ -1505,7 +1644,7 @@ export async function drawPane(
                     plain
                     onPress={() => void actions.navigate({ ...state, path: [tool.id], index: 0, isDetail: false })}
                   >
-                    <Text color={tool.fails > 0 ? 'error' : 'suggestion'}>{`${tool.label}  `}</Text>
+                    <Text color={tool.fails > 0 ? toneColor(theme, 'error') : theme.colors.accentSecondary}>{`${tool.label}  `}</Text>
                   </Button>
                 ))}
               </Box>
@@ -1514,13 +1653,13 @@ export async function drawPane(
 
           if (line.startsWith(SECTION_HEAD)) {
             return (
-              <Text key={`tail-${at}`} color={INK.accent} bold>
+              <Text key={`tail-${at}`} color={inkColor(theme, 'accent')} bold>
                 {`${' '.repeat(SP.inline)}${line.slice(SECTION_HEAD.length)}`}
               </Text>
             )
           }
 
-          return <Box key={`tail-${at}`}>{sectionLine(line, Text, columns)}</Box>
+          return <Box key={`tail-${at}`}>{sectionLine(theme, line, Text, columns)}</Box>
         })}
       </Box>
     ), {
@@ -1547,35 +1686,35 @@ export async function drawPane(
     ]
     const fileNode = (one: (typeof opens)[number]) => (
       one.rel === undefined ? (
-        <Text key={`open-${one.key}`} color={INK.muted}>{`（无 ${one.label}）`}</Text>
+        <Text key={`open-${one.key}`} color={inkColor(theme, 'muted')}>{`（无 ${one.label}）`}</Text>
       ) : (
         <Button key={`open-${one.key}`} label={one.label} plain onPress={() => void actions.showFile(change.repo, one.rel as string)}>
-          <Text color={INK.accent}>{one.label}</Text>
+          <Text color={inkColor(theme, 'accent')}>{one.label}</Text>
         </Button>
       )
     )
 
     return (
       <Box flexDirection="column">
-        <Text color={INK.frame}>{ruleOf(columns)}</Text>
-        <Text color={INK.accent} bold>{`${' '.repeat(SP.inline)}下一步`}</Text>
+        <Text color={inkColor(theme, 'frame')}>{themeRuleOf(theme, columns)}</Text>
+        <Text color={inkColor(theme, 'accent')} bold>{`${' '.repeat(SP.inline)}下一步`}</Text>
         <Box flexDirection="row">
           <Text>{' '.repeat(SP.inline)}</Text>
           <Button key="action-continue" label={`/opsx:apply ${change.name}`} plain onPress={() => void actions.fillPrompt(`/opsx:apply ${change.name}`)}>
-            <Text color={INK.accent}>继续</Text>
+            <Text color={inkColor(theme, 'accent')}>继续</Text>
           </Button>
         </Box>
         {closeout.isReady ? (
           <Box flexDirection="row">
             <Text>{' '.repeat(SP.inline)}</Text>
             <Button key="action-archive" label={`/opsx:archive ${change.name}`} plain onPress={() => void actions.fillPrompt(`/opsx:archive ${change.name}`)}>
-              <Text color={INK.accent}>归档</Text>
+              <Text color={inkColor(theme, 'accent')}>归档</Text>
             </Button>
           </Box>
         ) : null}
         {columns < 56 ? (
           <Box flexDirection="column">
-            <Text color={INK.muted}>{`${' '.repeat(SP.inline)}打开`}</Text>
+            <Text color={inkColor(theme, 'muted')}>{`${' '.repeat(SP.inline)}打开`}</Text>
             {opens.map(one => (
               <Box key={`open-row-${one.key}`} flexDirection="row">
                 <Text>{' '.repeat(SP.inline * 2)}</Text>
@@ -1585,7 +1724,7 @@ export async function drawPane(
           </Box>
         ) : (
           <Box flexDirection="row">
-            <Text color={INK.muted}>{`${' '.repeat(SP.inline)}打开  `}</Text>
+            <Text color={inkColor(theme, 'muted')}>{`${' '.repeat(SP.inline)}打开  `}</Text>
             {opens.map((one, at) => (
               <Box key={`open-cell-${one.key}`} flexDirection="row">
                 {at === 0 ? null : <Text> </Text>}
@@ -1622,11 +1761,11 @@ export async function drawPane(
       return quietPage(agent.description === '' ? agent.type : agent.description, (
         <Box flexDirection="column">
           {fields.map((line, at) => (
-            <Box key={`agent-field-${at}`}>{fieldLine(line, Text, columns)}</Box>
+            <Box key={`agent-field-${at}`}>{fieldLine(theme, line, Text, columns)}</Box>
           ))}
-          <Text color={INK.accent} bold>{`${' '.repeat(SP.inline)}${words.agent.lastText}`}</Text>
+          <Text color={inkColor(theme, 'accent')} bold>{`${' '.repeat(SP.inline)}${words.agent.lastText}`}</Text>
           {noteAt(last === '' ? '（还没有输出）' : `${last.slice(0, 2000)}${last.length > 2000 ? '…' : ''}`)}
-          <Text color={INK.accent} bold>{`${' '.repeat(SP.inline)}${words.agent.excerpt}`}</Text>
+          <Text color={inkColor(theme, 'accent')} bold>{`${' '.repeat(SP.inline)}${words.agent.excerpt}`}</Text>
           {excerpt === undefined
             ? noteAt('（进入详情时读取）')
             : excerpt.error !== undefined
@@ -1645,6 +1784,7 @@ export async function drawPane(
       ), {
         tag: words.agent.status[agent.status],
         tone: AGENT_TONE[agent.status],
+        badge: agentBadgeFor(theme, agent.status, data.lang, badgeModeOf(columns), words.agent.status[agent.status]),
         aside: spanOf(Math.max(0, ended - agent.startedAt)),
         onBack: () => actions.navigate({ ...state, isDetail: false, index: 0 }),
         isScrollable: 6 + (excerpt?.lines.length ?? 0) > rows,
@@ -1662,13 +1802,16 @@ export async function drawPane(
     return quietPage(heading, (
       <Box flexDirection="column" flexGrow={1}>
         {bodyLines.map((line, at) => (
-          <Box key={`detail-${at}`}>{fieldLine(line, Text, columns)}</Box>
+          <Box key={`detail-${at}`}>{fieldLine(theme, line, Text, columns)}</Box>
         ))}
         {change === undefined ? null : nextActions(change)}
       </Box>
     ), {
       tag: open.tag,
       tone: open.tone,
+      badge: state.tab === 'spec' && open.group !== undefined
+        ? statusBadgeFor(theme, open.group, data.lang, badgeModeOf(columns))
+        : undefined,
       aside: open.done ?? (open.count === undefined ? open.last : `${open.count} 次`),
       onBack: () => actions.navigate({ ...state, isDetail: false }),
       isScrollable: rowsIn(open.detailLines.join('\n'), Math.max(8, columns - SP.inline)) + 6 > rows,
@@ -1721,6 +1864,11 @@ export async function drawPane(
 /* ------------------------------------------------------------------ helpers */
 
 /** A tool sum over the calls of a server, or the reason a file has none. */
+/** How many repo rows the branch rail may show at this height and width. */
+function branchLimitOf(rows: number, columns: number): number {
+  return rows <= 14 || columns < 40 ? 1 : 3
+}
+
 function countLine(of: DiffGroup | undefined): string {
   if (of?.isUnread === true) {
     return '?'
@@ -1730,17 +1878,17 @@ function countLine(of: DiffGroup | undefined): string {
 }
 
 /** The count line drawn in the colour it speaks with, in a row or in a header. */
-function countsText(Text: RenderKit['Text'], of: DiffGroup | undefined): RenderElement {
+function countsText(theme: ResolvedTheme, Text: RenderKit['Text'], of: DiffGroup | undefined): RenderElement {
   if (of?.isUnread === true) {
-    return <Text color="warning">{' ?'}</Text>
+    return <Text color={toneColor(theme, 'warning')}>{' ?'}</Text>
   }
 
   return of?.isBinary === true ? (
-    <Text color={INK.muted}>{' 二进制'}</Text>
+    <Text color={inkColor(theme, 'muted')}>{' 二进制'}</Text>
   ) : (
     <Text>
-      <Text color="success">{` +${of?.added ?? 0}`}</Text>
-      <Text color="error">{` -${of?.removed ?? 0}`}</Text>
+      <Text color={toneColor(theme, 'success')}>{` +${of?.added ?? 0}`}</Text>
+      <Text color={toneColor(theme, 'error')}>{` -${of?.removed ?? 0}`}</Text>
     </Text>
   )
 }
@@ -1834,7 +1982,7 @@ export function wrapCells(line: string, room: number): string[] {
  * page. The value wraps rather than being cut; a long path or task's own words
  * are what a detail page is for.
  */
-function fieldLine(line: string, Text: RenderKit['Text'], room: number): RenderElement[] {
+function fieldLine(theme: ResolvedTheme, line: string, Text: RenderKit['Text'], room: number): RenderElement[] {
   const colon = line.indexOf(':')
   const labelWidth = room >= 56 ? 8 : 6
 
@@ -1847,8 +1995,8 @@ function fieldLine(line: string, Text: RenderKit['Text'], room: number): RenderE
 
     return wrapped.map((one, at) => (
       <Text key={`plain-${at}`}>
-        <Text color={at === 0 ? INK.muted : INK.frame}>{at === 0 ? `${' '.repeat(SP.inline)}${prefix}` : ' '.repeat(lead + cellsOf(prefix))}</Text>
-        <Text color={INK.muted}>{one}</Text>
+        <Text color={at === 0 ? inkColor(theme, 'muted') : inkColor(theme, 'frame')}>{at === 0 ? `${' '.repeat(SP.inline)}${prefix}` : ' '.repeat(lead + cellsOf(prefix))}</Text>
+        <Text color={inkColor(theme, 'muted')}>{one}</Text>
       </Text>
     ))
   }
@@ -1861,7 +2009,7 @@ function fieldLine(line: string, Text: RenderKit['Text'], room: number): RenderE
   return value.map((one, at) => (
     <Text key={`field-${at}`}>
       <Text>{' '.repeat(SP.inline)}</Text>
-      <Text color={INK.muted}>{at === 0 ? padCells(label, labelWidth) : ' '.repeat(labelWidth)}</Text>
+      <Text color={inkColor(theme, 'muted')}>{at === 0 ? padCells(label, labelWidth) : ' '.repeat(labelWidth)}</Text>
       <Text>{one}</Text>
       {mark !== '' && at === value.length - 1 && SP.inline + labelWidth + cellsOf(one) + cellsOf(mark) <= room
         ? <Text dimColor>{mark}</Text>
@@ -1874,7 +2022,7 @@ function fieldLine(line: string, Text: RenderKit['Text'], room: number): RenderE
  * A line inside a section: two spaces of indent, the words wrapped to what is
  * left. A `label: value` line keeps its two columns.
  */
-function sectionLine(line: string, Text: RenderKit['Text'], columns: number): RenderElement[] {
+function sectionLine(theme: ResolvedTheme, line: string, Text: RenderKit['Text'], columns: number): RenderElement[] {
   if (line === TOOLS_ROW || line.startsWith(SECTION_HEAD)) {
     return []
   }
@@ -1884,11 +2032,11 @@ function sectionLine(line: string, Text: RenderKit['Text'], columns: number): Re
 
   if (colon <= 0 || colon > 8) {
     return wrapCells(line, room).map((one, at) => (
-      <Text key={`s-${at}`} color={INK.muted}>{`${' '.repeat(SP.inline)}${one}`}</Text>
+      <Text key={`s-${at}`} color={inkColor(theme, 'muted')}>{`${' '.repeat(SP.inline)}${one}`}</Text>
     ))
   }
 
-  return fieldLine(line, Text, columns)
+  return fieldLine(theme, line, Text, columns)
 }
 
 /** Rows an input body may take before it folds; an answer gets half the screen. */
@@ -1897,6 +2045,7 @@ const INPUT_ROWS = 6
 /** Input and answer, each folded to what the screen can give it. */
 function SectionBody(props: {
   body: DetailSection
+  theme: ResolvedTheme
   rows: number
   columns: number
   Box: RenderKit['Box']
@@ -1904,7 +2053,7 @@ function SectionBody(props: {
   Button: RenderKit['Button']
   onOpen: (section: 'input' | 'answer' | null) => Promise<void>
 }): RenderElement {
-  const { body, rows, columns, Box, Text, Button, onOpen } = props
+  const { body, theme, rows, columns, Box, Text, Button, onOpen } = props
   const room = Math.max(8, columns - SP.inline * 2)
   const budget = body.key === 'input' ? INPUT_ROWS : Math.max(3, Math.floor(rows / 2))
   const kept = fold(body.lines.filter(one => one.trim() !== ''), budget, room)
@@ -1912,20 +2061,20 @@ function SectionBody(props: {
 
   return (
     <Box flexDirection="column">
-      <Text color={INK.accent} bold>{`${' '.repeat(SP.inline)}${body.title}`}</Text>
+      <Text color={inkColor(theme, 'accent')} bold>{`${' '.repeat(SP.inline)}${body.title}`}</Text>
       {kept.shown.flatMap((line, at) =>
         wrapCells(line.trim(), room).map((one, k) => (
-          <Text key={`body-${body.key}-${at}-${k}`} color={INK.body}>{`${' '.repeat(SP.inline)}${one}`}</Text>
+          <Text key={`body-${body.key}-${at}-${k}`} color={inkColor(theme, 'body')}>{`${' '.repeat(SP.inline)}${one}`}</Text>
         )),
       )}
       {isFolded ? (
-        <Text color={INK.muted}>{`${' '.repeat(SP.inline)}…（共 ${kept.total} 行，已显示 ${kept.shown.length} 行）`}</Text>
+        <Text color={inkColor(theme, 'muted')}>{`${' '.repeat(SP.inline)}…（共 ${kept.total} 行，已显示 ${kept.shown.length} 行）`}</Text>
       ) : null}
       {isFolded ? (
         <Box flexDirection="row">
           <Text>{' '.repeat(SP.inline)}</Text>
           <Button key={`full-${body.key}`} label={`查看全部${body.title}`} plain onPress={() => void onOpen(body.key)}>
-            <Text color={INK.accent}>{`查看全部${body.title}`}</Text>
+            <Text color={inkColor(theme, 'accent')}>{`查看全部${body.title}`}</Text>
           </Button>
         </Box>
       ) : null}

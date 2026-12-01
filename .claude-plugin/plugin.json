@@ -17,6 +17,28 @@
         "系统默认"
       ],
       "default": "终端内"
+    },
+    "theme": {
+      "type": "string",
+      "title": "面板主题",
+      "description": "面板的 TUI 视觉主题。V05 Lazygit 焦框（默认）、V09 Gruvbox 复古护眼、V08 Charm 柔彩编排。",
+      "options": [
+        "lazygit-focus",
+        "gruvbox-warm",
+        "charm-crush"
+      ],
+      "default": "lazygit-focus"
+    },
+    "surface": {
+      "type": "string",
+      "title": "终端深浅极性",
+      "description": "主题色板按深色或浅色终端背景取色。自动在没有可信信号时按深色处理。",
+      "options": [
+        "auto",
+        "dark",
+        "light"
+      ],
+      "default": "dark"
     }
   },
   "license": "MIT",

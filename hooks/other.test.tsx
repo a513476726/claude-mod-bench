@@ -4,6 +4,7 @@ import type { Engine } from 'claude-code/testing'
 
 import { cellsOf } from './format'
 import { promptTailOf, tabRowCellsOf } from './panes'
+import { resolveTheme } from './theme'
 
 const PANE = {
   plugin: 'bench',
@@ -81,15 +82,18 @@ test('the fourth tab is 更多, and 4 brings it up', async ($, on) => {
   await $.session.start({ cwd: '/nowhere', surface: 'terminal', isInteractive: true })
 
   const ui = await mountOf($)
-  const tab = (await ui.find({ type: 'Button', key: 'tab-more' })) as { props?: { hotkey?: string } } | undefined
+  const tab = (await ui.find({ type: 'Button', key: 'tab-more' })) as
+    | { props?: { label?: string; hotkey?: string } }
+    | undefined
 
   expect(tab).toBeDefined()
+  expect(String(tab?.props?.label)).toContain('更多')
   expect(tab?.props?.hotkey).toBe('4')
 
   await ui.unmount()
 })
 
-test('更多 shows three doors, and the prompt one opens a quiet page with a way back', async ($, on) => {
+test('更多 shows four doors, and the prompt one opens a quiet page with a way back', async ($, on) => {
   quiet(on)
   await $.session.start({ cwd: '/nowhere', surface: 'terminal', isInteractive: true })
 
@@ -99,6 +103,7 @@ test('更多 shows three doors, and the prompt one opens a quiet page with a way
   expect(await ui.find({ type: 'Button', key: 'more:more-prompts' })).toBeDefined()
   expect(await ui.find({ type: 'Button', key: 'more:more-sounds' })).toBeDefined()
   expect(await ui.find({ type: 'Button', key: 'more:more-editor' })).toBeDefined()
+  expect(await ui.find({ type: 'Button', key: 'more:more-theme' })).toBeDefined()
 
   await ui.press({ key: 'more:more-prompts' })
 
@@ -367,7 +372,7 @@ test('a copy that cannot be saved still counts, and says why', async ($, on) => 
     one => String(one.text ?? '').includes('已复制（保存失败）') && one.props?.color !== undefined,
   )
 
-  expect(flashNode?.props?.color).toBe('warning')
+  expect(flashNode?.props?.color).toBe(resolveTheme('lazygit-focus', 'dark', 100).colors.status.running.fg)
 
   await ui.unmount()
 })
@@ -449,7 +454,7 @@ test('the editor row shows the current choice, and a choice is written to config
 
   await ui.press({ key: 'editor-option:vscode' })
   expect(setCalls).toEqual(['bench.editor=vscode'])
-  expect(await pageOf()).toContain('▸ vscode')
+  expect(await pageOf()).toContain('> vscode')
 
   // Back on the more page, the row already reads the new choice.
   await ui.press({ key: 'back' })
@@ -538,6 +543,82 @@ test('a second copy does not let the first timer clear its line', async ($, on) 
 
   const gone = (await ui.findAll({ type: 'Text' })).map(one => String(one.text ?? '')).join('\n')
   expect(gone).not.toContain('已复制')
+
+  await ui.unmount()
+})
+
+test('the theme page lists three themes and switches the frame at once', async ($, on) => {
+  quiet(on)
+
+  const writes: string[] = []
+
+  on('config.set', (_, e) => {
+    writes.push(`${String(e.key)}=${String(e.value)}`)
+
+    return { value: e.value }
+  })
+
+  await $.session.start({ cwd: '/nowhere', surface: 'terminal', isInteractive: true })
+
+  const ui = await mountOf($)
+  const pageOf = async () => (await ui.findAll({ type: 'Text' })).map(one => String(one.text ?? '')).join('\n')
+  const hasFrame = async (style: string) => {
+    const boxes = (await ui.findAll({ type: 'Box' })) as { props?: { borderStyle?: string } }[]
+
+    return boxes.some(one => one.props?.borderStyle === style)
+  }
+
+  await ui.press({ key: 'tab-more' })
+  await ui.press({ key: 'more:more-theme' })
+
+  expect(await pageOf()).toContain('V05 · Lazygit 焦框')
+  expect(await pageOf()).toContain('V09 · Gruvbox 复古护眼')
+  expect(await pageOf()).toContain('V08 · Charm 柔彩编排')
+
+  await ui.press({ key: 'theme-choice:gruvbox-warm' })
+  expect(writes).toContain('bench.theme=gruvbox-warm')
+
+  await ui.press({ key: 'back' })
+  expect(await hasFrame('single')).toBe(false)
+  expect(await hasFrame('round')).toBe(false)
+
+  await ui.press({ key: 'more:more-theme' })
+  await ui.press({ key: 'theme-choice:charm-crush' })
+  expect(writes).toContain('bench.theme=charm-crush')
+
+  await ui.press({ key: 'back' })
+  expect(await hasFrame('round')).toBe(true)
+
+  // A surface choice is written too, and reads back as the chosen polarity.
+  await ui.press({ key: 'more:more-theme' })
+  await ui.press({ key: 'surface-choice:light' })
+  expect(writes).toContain('bench.surface=light')
+  expect(await pageOf()).toContain('浅色')
+
+  await ui.unmount()
+})
+
+test('a locked theme write rolls back and the page says why', async ($, on) => {
+  quiet(on)
+  on('config.set', () => ({ deny: 'locked by policy' }))
+
+  await $.session.start({ cwd: '/nowhere', surface: 'terminal', isInteractive: true })
+
+  const ui = await mountOf($)
+
+  await ui.press({ key: 'tab-more' })
+  await ui.press({ key: 'more:more-theme' })
+  await ui.press({ key: 'theme-choice:gruvbox-warm' })
+
+  const page = (await ui.findAll({ type: 'Text' })).map(one => String(one.text ?? '')).join('\n')
+
+  expect(page).toContain('主题配置受策略锁定')
+  // Back on the more page the list is still V05: its frame is the square one.
+  await ui.press({ key: 'back' })
+
+  const boxes = (await ui.findAll({ type: 'Box' })) as { props?: { borderStyle?: string } }[]
+
+  expect(boxes.some(one => one.props?.borderStyle === 'single')).toBe(true)
 
   await ui.unmount()
 })

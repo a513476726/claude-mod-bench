@@ -7,8 +7,11 @@
 
 import type { RenderElement } from 'claude-code'
 
+import type { AgentStatus, ResolvedTheme, StatusTone } from '../types'
 import { cellsOf, endClip, padCells, wrapName } from './format'
 import type { Group } from './scan'
+import type { Lang } from './strings'
+import { statusBadgeOf } from './theme'
 
 /** The engine's element table for one surface. */
 export type Kit = Record<'Box' | 'Text' | 'Button', (props: Record<string, unknown>) => RenderElement>
@@ -50,14 +53,59 @@ export const STATUS_TAG: Record<Group, { full: string; short: string; mini: stri
   bare: { full: '无任务清单', short: '无单', mini: '无', tone: 'subtle' },
 }
 
-/** How wide the status column is: two characters above 48 columns, one below. */
-export function tagWidth(columns: number): number {
-  return columns >= 48 ? 5 : 2
+/**
+ * The four-cell English status words. Chinese's two glyphs are four cells; the
+ * English spelling is padded to the same width so a badge never moves.
+ */
+export const STATUS_WORD_EN: Record<Group, string> = {
+  doing: 'RUN ',
+  ready: 'RDY ',
+  broken: 'ERR ',
+  archived: 'DONE',
+  bare: 'NONE',
 }
 
-/** The status word at this width. */
+/** The status word a badge carries: four cells in either language. */
+export function statusWordOf(group: Group, lang: Lang): string {
+  return padCells(lang === 'en' ? STATUS_WORD_EN[group] : STATUS_TAG[group].short, 4)
+}
+
+/** The theme's semantic state key for a list group. */
+export const STATUS_TONE: Record<Group, StatusTone> = {
+  doing: 'running',
+  ready: 'ready',
+  broken: 'anomaly',
+  archived: 'done',
+  bare: 'muted',
+}
+
+export function statusToneOf(group: Group): StatusTone {
+  return STATUS_TONE[group]
+}
+
+const AGENT_WORD_EN: Record<AgentStatus, string> = {
+  pending: 'WAIT',
+  running: 'RUN ',
+  waiting: 'WAIT',
+  idle: 'IDLE',
+  completed: 'DONE',
+  failed: 'FAIL',
+  killed: 'KILL',
+}
+
+/** The roster's four-cell status word in either language. */
+export function agentStatusWordOf(status: AgentStatus, lang: Lang, zh: string): string {
+  return padCells(lang === 'en' ? AGENT_WORD_EN[status] : zh, 4)
+}
+
+/** How wide the status column is: six cells above 40 columns, two below. */
+export function tagWidth(columns: number): number {
+  return columns >= 40 ? 6 : 2
+}
+
+/** The status word at this width: two glyphs, or the single-glyph short form. */
 export function tagOf(group: Group, columns: number): string {
-  return columns >= 48 ? STATUS_TAG[group].short : STATUS_TAG[group].mini
+  return columns >= 40 ? STATUS_TAG[group].short : STATUS_TAG[group].mini
 }
 
 /** The colour a stretch speaks with. */
@@ -105,6 +153,167 @@ export function pageTitleOf(title: string, columns: number, hasBack = true): str
   const room = Math.max(8, columns - SP.inline - (hasBack ? BACK_ROOM : 0))
 
   return wrapName(title, room)
+}
+
+
+/** The colour a semantic tone speaks with in this theme. */
+export function toneColor(theme: ResolvedTheme, tone: Tone | undefined): string | undefined {
+  if (tone === undefined) {
+    return theme.colors.fgPrimary
+  }
+
+  if (tone === 'claude') {
+    return theme.colors.accentPrimary
+  }
+
+  if (tone === 'warning') {
+    return theme.colors.status.running.fg
+  }
+
+  if (tone === 'error') {
+    return theme.colors.status.anomaly.fg
+  }
+
+  if (tone === 'success') {
+    return theme.colors.status.ready.fg
+  }
+
+  return theme.colors.fgMuted
+}
+
+/** The structure a theme paints text with. */
+export type InkKey = 'frame' | 'muted' | 'body' | 'accent'
+
+export function inkColor(theme: ResolvedTheme, ink: InkKey): string | undefined {
+  if (ink === 'frame') {
+    return theme.colors.borderSubtle
+  }
+
+  if (ink === 'muted') {
+    return theme.colors.fgMuted
+  }
+
+  if (ink === 'accent') {
+    return theme.colors.accentPrimary
+  }
+
+  return theme.colors.fgPrimary
+}
+
+/** One status badge: its six-cell (or two-cell narrow) text and colours. */
+export type StatusBadge = { text: string; fg: string; bg: string | undefined }
+
+const MINI_EN: Record<Group, string> = {
+  doing: 'R',
+  ready: 'W',
+  broken: 'E',
+  archived: 'D',
+  bare: 'N',
+}
+
+export function statusMiniOf(group: Group, lang: Lang): string {
+  return lang === 'en' ? MINI_EN[group] : STATUS_TAG[group].mini
+}
+
+export type BadgeMode = 'full' | 'mini' | 'narrow'
+
+/** Which badge a column width draws: two glyphs, one in six cells, or two cells. */
+export function badgeModeOf(columns: number): BadgeMode {
+  return columns >= 48 ? 'full' : columns >= 40 ? 'mini' : 'narrow'
+}
+
+export function statusBadgeFor(
+  theme: ResolvedTheme,
+  group: Group,
+  lang: Lang,
+  mode: BadgeMode = 'full',
+): StatusBadge {
+  const tone = statusToneOf(group)
+  const colour = theme.colors.status[tone]
+
+  if (mode === 'narrow') {
+    return { text: padCells(statusMiniOf(group, lang), 2), fg: colour.fg, bg: undefined }
+  }
+
+  const word = mode === 'mini' ? padCells(statusMiniOf(group, lang), 4) : statusWordOf(group, lang)
+
+  return {
+    text: statusBadgeOf(theme, word),
+    fg: colour.fg,
+    bg: theme.layout.statusStyle === 'block' ? colour.bg : undefined,
+  }
+}
+
+const AGENT_TONE_KEY: Record<AgentStatus, StatusTone> = {
+  pending: 'ready',
+  running: 'running',
+  waiting: 'ready',
+  idle: 'muted',
+  completed: 'done',
+  failed: 'anomaly',
+  killed: 'anomaly',
+}
+
+/** One roster status as the same six-cell badge a list row carries. */
+export function agentBadgeFor(
+  theme: ResolvedTheme,
+  status: AgentStatus,
+  lang: Lang,
+  mode: BadgeMode,
+  zh: string,
+): StatusBadge {
+  const colour = theme.colors.status[AGENT_TONE_KEY[status]]
+  const word = agentStatusWordOf(status, lang, zh)
+
+  if (mode === 'narrow') {
+    return { text: padCells(word.trim().slice(0, 1), 2), fg: colour.fg, bg: undefined }
+  }
+
+  const shown = mode === 'mini' ? padCells(word.trim().slice(0, 1), 4) : word
+
+  return {
+    text: statusBadgeOf(theme, shown),
+    fg: colour.fg,
+    bg: theme.layout.statusStyle === 'block' ? colour.bg : undefined,
+  }
+}
+
+/** A rule drawn with the theme's own horizontal glyph, exactly this wide. */
+export function themeRuleOf(theme: ResolvedTheme, columns: number): string {
+  return theme.glyphs.hRule.repeat(Math.max(1, columns))
+}
+
+/** A flat row clipped and padded to the theme's inner width. */
+export function themeRowOf(theme: ResolvedTheme, line: string, columns: number): string {
+  const width = Math.max(1, columns)
+
+  return padCells(endClip(line, width), width)
+}
+
+/** The text a tab draws in this theme; underline is applied by the caller. */
+export function tabLabelOf(theme: ResolvedTheme, label: string, hint: string): string {
+  if (theme.layout.tabStyle === 'lazygit') {
+    return `[${hint}]${label}`
+  }
+
+  if (theme.layout.tabStyle === 'brackets') {
+    return `[${label}]`
+  }
+
+  return label
+}
+
+/** The Box props that draw this theme's outer frame, or none at all. */
+export function framePropsOf(theme: ResolvedTheme): Record<string, unknown> {
+  if (!theme.useFrame) {
+    return {}
+  }
+
+  return {
+    borderStyle: theme.layout.frameStyle,
+    borderColor: theme.colors.borderPrimary,
+    paddingX: 1,
+  }
 }
 
 /** A column of one list. `fill` takes whatever the fixed columns leave. */

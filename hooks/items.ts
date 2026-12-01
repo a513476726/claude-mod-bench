@@ -49,6 +49,8 @@ export type Item = {
   /** A detail that has long bodies to fold: where the drawer meets `detailLines`. */
   sections?: { lead: string[]; sections: DetailSection[]; tail: string[]; tools: ToolToken[] }
   group?: Group
+  /** The roster status an agent row carries, so its badge uses the semantic key. */
+  status?: AgentStatus
   /** The word the status/type column draws: 2 Chinese characters (1 at narrow widths). */
   tag?: string
   /** The colour that word speaks with. */
@@ -260,6 +262,7 @@ export function itemsOf(
   now = Date.now(),
   width = 72,
   editor = '终端内',
+  themeName = '',
 ): Item[] {
   if (tab === 'spec') {
     return changeItems(filterOf(stored.changes, filter, now), width)
@@ -275,12 +278,13 @@ export function itemsOf(
     return []
   }
 
-  // The more page: three doors, names only — the settings behind them carry their
-  // own values.
+  // The more page: four doors, names only — the settings behind them carry
+  // their own values.
   return [
     { id: 'more-prompts', line: 'prompt 收藏', name: 'prompt 收藏', detailLines: [] },
     { id: 'more-sounds', line: '提示音', name: '提示音', detailLines: [] },
     { id: 'more-editor', line: `编辑器  ${editor}`, name: '编辑器', detailLines: [] },
+    { id: 'more-theme', line: `主题外观  ${themeName}`, name: '主题外观', detailLines: [] },
   ]
 }
 
@@ -669,6 +673,7 @@ export function agentItemsOf(
       id: one.id,
       tag: status[one.status],
       tone: AGENT_TONE[one.status],
+      status: one.status,
       name: one.type,
       summary: one.description,
       repo: one.parentId,

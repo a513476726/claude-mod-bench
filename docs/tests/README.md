@@ -6,6 +6,7 @@
 
 | 日期 | 变更 | 新增/修改测试 | 结果 |
 |---|---|---|---|
+| 2026-12-01 | `multi-theme-v05-v09-v08` | 新增 `theme`(10，新文件：回退/剥框/等宽/高度/色板/ASCII)；`ui`(+3：主题原语、6 格状态列、外框折叠)；`other`(+3：主题页切换/锁定回滚/四入口)；`interaction`/`register`/`stats`/`grouping` 改颜色、页签与详情状态色断言（+1 详情 ready 色） | 219 → **236 条全绿**；`tsc` 0 错误 |
 | 2026-11-18 | `bench-iteration-4-agents-evidence` | 新增 `agents`(6)、`report`(3)、`strings`(3)；`register`(+10：spawn/事件/对账/详情/导出/首屏/双语/横条代理数) | 197 → **219 条全绿**；`tsc` 0 错误 |
 | 2026-11-18 | `bench-iteration-3-closeout-prompt` | 新增 `closeout`(5，新文件：就绪判定)；改 `prompts`(+1：v1 迁移，scope/launch 排序)、`register`(+2：两级存储/损坏降级、--project)、`interaction`(+4：下一步动作、无输入框、窄屏、收尾计数)、`items`(+1：四项汇总) | 183 → **197 条全绿**；`tsc` 0 错误 |
 | 2026-11-18 | `bench-iteration-2-layout-failures` | 新增 `failure`(5，新文件：归一化、失败聚合、循环检测)；改 `register`(+2：四页签/热键、MCP 逐层)、`stats`(+1：页面迁移)、`interaction`(+2：失败归因、打转提示)、`other`(+1：编辑器)；`items` 改写 MCP 下钻 | 173 → **183 条全绿**；`tsc` 0 错误 |
@@ -37,6 +38,7 @@
 | 代理 | [tests/agent](agent/README.md) | 6 | `agents.test.tsx`(6) |
 | 会话导出 | [tests/agent](agent/README.md) | 3 | `report.test.tsx`(3) |
 | 首屏与双语 | `register.test.tsx` / `strings.test.tsx` | 5 | 首屏两个页签、英文页签与空态、`langOf` 与文案表 |
+| 主题外观 | [tests/ui](ui/README.md) | 13 | `theme.test.tsx`(10)、`ui.test.tsx`(其中 3 条主题原语) |
 | ~~宠物~~ | [tests/pet](pet/README.md) | 0 | 2026-11-06 起移除 |
 | 启动与横条 | 见下 | 14 | `register.test.tsx`（含 6 条 CTX 读数、2 条横条收缩、代理计数、首屏与双语） |
 | 界面构件 | [tests/ui](ui/README.md) | 21 | `ui.test.tsx`(14)、`items.test.tsx`(其中 4 条预算辅助)、`format.test.tsx`(3) |
