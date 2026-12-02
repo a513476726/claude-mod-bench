@@ -37,7 +37,7 @@ claude plugin test . 2>&1 | grep -A30 other      # 页签与功能页
 
 | 测试 | 验的是什么 |
 |---|---|
-| the fourth tab is 更多, and 4 brings it up | 第 4 个页签存在，未选中时带热键 `4` |
+| the last tab is 更多, and 5 brings it up | 第 5 个页签存在，未选中时带热键 `5` |
 | 更多 shows four doors, and the prompt one opens a quiet page with a way back | 入口页四行（prompt 收藏 / 提示音 / 编辑器 / 主题外观）；点入是安静页（无页签）；返回可用 |
 | the editor row shows the current choice, and a choice is written to config | 编辑器行显示当前值；选 `vscode` 后写 `bench.editor=vscode`，返回后入口行同步 |
 | the theme page lists three themes and switches the frame at once | 主题页列出 V05/V09/V08；点 V09 后写 `bench.theme`，列表页不再有框；点 V08 后用圆角框；极性写 `bench.surface` |
@@ -53,9 +53,9 @@ claude plugin test . 2>&1 | grep -A30 other      # 页签与功能页
 | an empty shelf says how to add one | 空收藏显示 `/panel-prompt-add` 提示 |
 | a shelf entered after a /clear lists what the file holds | `/clear` 后没有 `session.start`：进入页面仍从文件读出全部收藏 |
 | a copy that cannot be saved still counts, and says why | 写文件失败时次数仍 +1，页脚显示「已复制（保存失败）」 |
-| the footer counts four tabs | 页脚显示 `1–4 页签` |
+| the footer counts five tabs | 页脚显示 `1–5 页签` |
 | a narrow shelf drops the scope and launch count before the words | 56 列保留 `全局` / `发0` / `×5`；55 列丢掉作用域与发射数，保留 `×5`、文本与两个按钮 |
-| four tabs still fit a 24-column row | `tabRowCellsOf` 在 24/40/48/56/80 列下都不超过列宽；24 列画出 4 个页签 |
+| five tabs still fit a 24-column row | `tabRowCellsOf` 在 24/40/48/56/64/80 列下都不超过列宽；24 列画出 5 个页签 |
 | a prompt row, confirmed or not, never crosses the width | `promptTailOf` 在 24/40/56/100 列、全局/项目、普通与确认态下都不超过列宽 |
 | a partly broken file keeps the sound entries and says so | 部分条目损坏时保留好条目并显示「部分条目已损坏」 |
 | leaving the shelf drops a half-confirmed delete | 返回后重新进入，不残留「确认删除？」 |

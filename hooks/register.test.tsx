@@ -54,7 +54,7 @@ test('the pane draws its titles and says when there is nothing to show', async (
   }
 })
 
-test('the four tabs carry the four hotkeys, and no old tab survives', async ($, on) => {
+test('the five tabs carry the five hotkeys, and no old tab survives', async ($, on) => {
   quiet(on)
 
   await $.session.start({ cwd: '/nowhere', surface: 'terminal', isInteractive: true })
@@ -66,9 +66,10 @@ test('the four tabs carry the four hotkeys, and no old tab survives', async ($, 
 
   await ui.press({ key: 'tab-conversation' })
 
-  expect((await ui.find({ type: 'Button', key: 'tab-spec' }))?.props?.hotkey).toBe('2')
-  expect((await ui.find({ type: 'Button', key: 'tab-agent' }))?.props?.hotkey).toBe('3')
-  expect((await ui.find({ type: 'Button', key: 'tab-more' }))?.props?.hotkey).toBe('4')
+  expect((await ui.find({ type: 'Button', key: 'tab-review' }))?.props?.hotkey).toBe('2')
+  expect((await ui.find({ type: 'Button', key: 'tab-spec' }))?.props?.hotkey).toBe('3')
+  expect((await ui.find({ type: 'Button', key: 'tab-agent' }))?.props?.hotkey).toBe('4')
+  expect((await ui.find({ type: 'Button', key: 'tab-more' }))?.props?.hotkey).toBe('5')
 
   const texts = (await ui.findAll({ type: 'Text' })).map(one => String((one as { text?: string }).text ?? ''))
   expect(texts.join('\n')).toContain('[1]会话')
@@ -641,6 +642,9 @@ test('a turn’s end re-reads the ledger where no measurement came', async ($, o
 
   usd = 2.1
   await $.turn.complete({ answer: 'ok', durationMs: 1, isAborted: false, turnId: 't-1', reason: 'answer' })
+
+  // A turn now lands on the 改动 page; the ledger is a tab away.
+  await ui.press({ key: 'tab-conversation' })
 
   expect(String((await ui.find({ type: 'Button', key: 'stat-models' }))?.props?.label ?? '')).toContain('$2.10')
 

@@ -500,7 +500,7 @@ test('at 80, 64 and 48 columns the rail never overflows, and drops from the righ
   }
 })
 
-test('an old five-tab page migrates onto the four tabs', () => {
+test('an old five-tab page still lands on a valid tab', () => {
   const base: PaneState = {
     tab: 'conversation',
     index: 3,
@@ -519,7 +519,7 @@ test('an old five-tab page migrates onto the four tabs', () => {
   expect(migrateView({ ...base, tab: 'sounds' as never })).toMatchObject({ tab: 'more', path: [] })
   expect(migrateView({ ...base, tab: 'other' as never })).toMatchObject({ tab: 'more', path: [] })
 
-  // A page already on the four tabs is left as the person left it.
+  // A page already on today's tabs is left as the person left it.
   const kept: PaneState = { ...base, index: 2, path: ['failures'] }
   expect(migrateView(kept)).toBe(kept)
 })

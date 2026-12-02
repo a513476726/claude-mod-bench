@@ -125,6 +125,187 @@ export async function readTextOf($: EngineInterface, full: string): Promise<File
   return { text: isBinary ? '（二进制文件）' : cut, raw: text, isTrimmed: text.length > 60_000, isBinary, isUnread: false }
 }
 
+/** One path's standing against HEAD: its line counts, and what the diff cannot say. */
+export type CountRead = {
+  added: number
+  removed: number
+  /** Not tracked by git: a new file, counted by reading it. */
+  isNew: boolean
+  /** Holds a NUL byte; numstat answers `-` rather than counts. */
+  isBinary: boolean
+  /** Could not be read, so its count is unknown rather than zero. */
+  isUnread: boolean
+}
+
+/**
+ * git's numstat path: it may be C-quoted, and a rename is spelled
+ * `old => new` or `dir/{old => new}/file`. The new side is the file to read.
+ */
+function numstatPathOf(raw: string): string {
+  const braced = /^(.*)\{([^{}]*) => ([^{}]*)\}(.*)$/.exec(raw)
+
+  if (braced !== null) {
+    return unquotePath(`${braced[1] ?? ''}${braced[3] ?? ''}${braced[4] ?? ''}`)
+  }
+
+  if (raw.includes(' => ')) {
+    return unquotePath(raw.slice(raw.indexOf(' => ') + 4))
+  }
+
+  return unquotePath(raw)
+}
+
+/**
+ * What each of these paths still differs by, against HEAD, plus the untracked
+ * ones git's diff never names. A repo with no commit answers nothing to `HEAD`;
+ * the work-tree diff stands in, and the untracked list still catches its files.
+ * The path list is bounded by the session's own writes, never the whole tree.
+ */
+export async function readCountsOf(
+  $: EngineInterface,
+  root: string,
+  rels: string[],
+): Promise<Map<string, CountRead>> {
+  const out = new Map<string, CountRead>()
+
+  if (rels.length === 0) {
+    return out
+  }
+
+  const paths = ['--', ...rels]
+  const [againstHead, workTree, untracked] = await Promise.all([
+    $.process.run(gitRead('diff', '--numstat', 'HEAD', ...paths), { cwd: root, timeoutMs: 8_000 }).catch(() => null),
+    $.process.run(gitRead('diff', '--numstat', ...paths), { cwd: root, timeoutMs: 8_000 }).catch(() => null),
+    // NUL-separated: a name with a space or a newline in it comes back as one name.
+    $.process.run(gitRead('ls-files', '-z', '--others', '--exclude-standard', ...paths), { cwd: root, timeoutMs: 8_000 }).catch(() => null),
+  ])
+
+  const numstat = againstHead !== null && againstHead.exitCode === 0
+    ? againstHead.stdout
+    : workTree !== null && workTree.exitCode === 0
+      ? workTree.stdout
+      : ''
+
+  for (const line of numstat.split('\n')) {
+    const parts = line.split('\t')
+
+    if (parts.length < 3) {
+      continue
+    }
+
+    const rel = numstatPathOf(parts.slice(2).join('\t'))
+
+    if (rel === '') {
+      continue
+    }
+
+    const isBinary = parts[0] === '-' || parts[1] === '-'
+
+    out.set(rel, {
+      added: isBinary ? 0 : Number(parts[0]) || 0,
+      removed: isBinary ? 0 : Number(parts[1]) || 0,
+      isNew: false,
+      isBinary,
+      isUnread: false,
+    })
+  }
+
+  const fresh = (untracked?.stdout ?? '')
+    .split('\u0000')
+    .filter(one => one !== '')
+    .map(unquotePath)
+
+  for (const rel of fresh) {
+    const read = await readTextOf($, `${root}/${rel}`)
+
+    out.set(rel, {
+      added: read.isUnread || read.isBinary ? 0 : countOf(read.raw),
+      removed: 0,
+      isNew: true,
+      isBinary: read.isBinary,
+      isUnread: read.isUnread,
+    })
+  }
+
+  return out
+}
+
+/** One file's reading for the 改动 page: its diff against HEAD and its whole text. */
+export type OneRead = {
+  diff: string
+  full: string
+  added: number
+  removed: number
+  isNew: boolean
+  isBinary: boolean
+  isUnread: boolean
+  isTruncated: boolean
+}
+
+/**
+ * One file as the content area reads it: `git diff HEAD` for the change, the
+ * file's own text for the whole-file reading, and the counts the list shows.
+ * A file git does not track has no diff; its lines are its own.
+ */
+export async function readOneDiffOf($: EngineInterface, root: string, rel: string): Promise<OneRead> {
+  const [counts, read, againstHead, workTree, tracked] = await Promise.all([
+    readCountsOf($, root, [rel]),
+    readTextOf($, `${root}/${rel}`),
+    $.process.run(gitRead('diff', '--unified=3', 'HEAD', '--', rel), { cwd: root, timeoutMs: 8_000 }).catch(() => null),
+    $.process.run(gitRead('diff', '--unified=3', '--', rel), { cwd: root, timeoutMs: 8_000 }).catch(() => null),
+    $.process.run(gitRead('ls-files', '--error-unmatch', '--', rel), { cwd: root, timeoutMs: 8_000 }).catch(() => null),
+  ])
+
+  const diff = againstHead !== null && againstHead.exitCode === 0
+    ? againstHead.stdout
+    : workTree !== null && workTree.exitCode === 0
+      ? workTree.stdout
+      : ''
+  const entry = counts.get(rel)
+  const isTracked = tracked !== null && tracked.exitCode === 0
+  const isNew = entry?.isNew ?? !isTracked
+  const isBinary = read.isBinary || entry?.isBinary === true
+  const shown = isBinary ? '' : capText(diff, 60_000, '…（diff 超过 60,000 字，已截断）')
+
+  return {
+    diff: shown,
+    full: read.text,
+    added: isBinary || read.isUnread ? 0 : entry?.added ?? (isNew ? countOf(read.raw) : 0),
+    removed: isBinary || read.isUnread ? 0 : entry?.removed ?? 0,
+    isNew,
+    isBinary,
+    isUnread: read.isUnread,
+    isTruncated: read.isTrimmed || shown.length < diff.length,
+  }
+}
+
+/**
+ * Opens one absolute path in the chosen editor. `终端内` means the pane is the
+ * editor: the caller gets the file's text and draws its own page. This is the
+ * workspace-outside door; a repo path still goes through `editFile`.
+ */
+export async function openPath(
+  $: EngineInterface,
+  full: string,
+  editor: string,
+  onFile: (value: FileShown) => Promise<void>,
+): Promise<void> {
+  const argv = editorCommand(editor, full)
+
+  if (argv === null) {
+    const read = await readTextOf($, full)
+    const name = full.split('/').filter(one => one !== '').pop() ?? full
+
+    await onFile({ path: full, name, text: read.text, isTrimmed: read.isTrimmed, isBinary: read.isBinary, isUnread: read.isUnread })
+
+    return
+  }
+
+  const ran = await $.process.run(argv, { timeoutMs: 8_000 }).catch(() => null)
+
+  $.ui.status(ran !== null && ran.exitCode !== 0 ? `打不开 ${full}：${editor} 不可用` : `已在 ${editor} 打开 ${full}`)
+}
+
 export async function openFile(
   $: EngineInterface,
   repoName: string,

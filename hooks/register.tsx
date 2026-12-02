@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, PluginOptions, Register, RenderSurface } from 'claude-code'
 
-import type { AgentRow, Branch, Call, Meter, ScanState, SoundSettings, SpecChange, SurfaceChoice, ThemeAtomState, ThemeId, Turn } from '../types'
+import type { AgentRow, Branch, Call, FileEdit, Meter, ReviewStore, ScanState, SoundSettings, SpecChange, SurfaceChoice, ThemeAtomState, ThemeId, Turn } from '../types'
 import { closeAgent, reconcileAgents, tallyAgentTool, upsertAgent } from './agents'
 import {
   NOISE_PROMPT,
@@ -14,7 +14,7 @@ import {
   type EndSeen,
   type InputSeen,
 } from './conversation'
-import { editorOf, editFile, openDiff, openFile, readTextOf, rootOf, type DiffShown, type FileShown } from './files'
+import { editorOf, editFile, openDiff, openFile, openPath, readCountsOf, readOneDiffOf, readTextOf, rootOf, type DiffShown, type FileShown } from './files'
 import { capMark, capText, cellsOf, ctxOf } from './format'
 import { NO_FILTER } from './items'
 import { breakdownOf, NO_BREAKDOWN, type BreakdownStore } from './meter'
@@ -30,7 +30,8 @@ import {
   sortPrompts,
   type Prompt,
 } from './prompts'
-import { branchesOf, rememberStartCwd, scan, type ScanOutcome } from './scan'
+import { absolutePathOf, editPathOf, isWriteTool, latestSince, mergeEdit, reviewRowsOf, type ReviewInput } from './review'
+import { branchesOf, discoverOf, rememberStartCwd, scan, type Repo, type ScanOutcome } from './scan'
 import { reportOf } from './report'
 import { langOf, stringsOf } from './strings'
 import { DEFAULT_THEME_ID, THEME_REGISTRY, resolveTheme } from './theme'
@@ -124,6 +125,14 @@ const agentMessages = atom(
 const prompts = atom({ plugin: 'bench', key: 'prompts' } as const, { list: [] } as PromptStore, { shape: 'prompts-1' })
 const diff = atom({ plugin: 'bench', key: 'diff' } as const, null as DiffShown | null, { shape: 'diff-3' })
 const file = atom({ plugin: 'bench', key: 'file' } as const, null as FileShown | null, { shape: 'file-2' })
+/** Every path this session's write tools touched, merged by path and kept recent. */
+const edits = atom({ plugin: 'bench', key: 'edits' } as const, [] as FileEdit[], { shape: 'edits-1' })
+/** The 改动 page's rows and the selected file's reading. */
+const review = atom(
+  { plugin: 'bench', key: 'review' } as const,
+  { files: [], selectedPath: '', selected: null, at: 0 } as ReviewStore,
+  { shape: 'review-1' },
+)
 /** What the engine last said about the pane's window: how tall the tree was, on
  * which page. A page change clears it, so an old height never marks a new page. */
 const scrollInfo = atom(
@@ -169,6 +178,289 @@ async function navigateSection($: EngineInterface, section: 'input' | 'answer' |
   const current = (await read($, view)) as PaneState
 
   await navigate($, { view: { ...current, fullSection: section } })
+}
+
+/** The repo a path belongs to: the longest repo folder that contains it. */
+function repoOfPath(repos: Repo[], path: string): Repo | undefined {
+  let found: Repo | undefined
+
+  for (const one of repos) {
+    if ((path === one.path || path.startsWith(`${one.path}/`)) && (found === undefined || one.path.length > found.path.length)) {
+      found = one
+    }
+  }
+
+  return found
+}
+
+/** The row label a repo draws: the workspace's own repo is `根目录`. */
+function reviewLabelOf(repo: Repo): string {
+  return repo.isRoot ? '根目录' : repo.label
+}
+
+/** One generation per refresh; a read that lands after a later one started is dropped. */
+let reviewGeneration = 0
+
+/**
+ * Re-reads the 改动 page from the session's writes: every path's standing against
+ * HEAD, the rows that still count, and the selected file's diff and text. A
+ * whole repo is read at once, so a write never blanks the other rows' counts.
+ * `selectPath` forces a selection; otherwise the last one stands while it still exists.
+ */
+async function runReview(
+  $: EngineInterface,
+  opts: { selectPath?: string } = {},
+): Promise<void> {
+  const generation = ++reviewGeneration
+  const list = await read($, edits)
+  const before = (await read($, review)) as ReviewStore
+  const words = stringsOf((await read($, lang)) as 'zh' | 'en')
+
+  const cwd = await $.session.cwd().catch(() => '')
+  const { repos } = await discoverOf($).catch(() => ({ repos: [] as Repo[] }))
+  const paths = new Map<FileEdit, string>()
+  const buckets = new Map<string, { repo: Repo; rels: string[] }>()
+
+  for (const one of list) {
+    const abs = absolutePathOf(one.path, cwd)
+
+    paths.set(one, abs)
+
+    const repo = repoOfPath(repos, abs)
+
+    if (repo !== undefined) {
+      const rel = abs.slice(repo.path.length + 1)
+      const bucket = buckets.get(repo.path) ?? { repo, rels: [] }
+
+      if (!bucket.rels.includes(rel)) {
+        bucket.rels.push(rel)
+      }
+
+      buckets.set(repo.path, bucket)
+    }
+  }
+
+  const pairs = await Promise.all(
+    [...buckets.values()].map(async bucket => [bucket.repo.path, await readCountsOf($, bucket.repo.path, bucket.rels)] as const),
+  )
+  const counts = new Map(pairs)
+  const entries: ReviewInput[] = list.map(one => {
+    const abs = paths.get(one) as string
+    const repo = repoOfPath(repos, abs)
+
+    if (repo === undefined) {
+      return {
+        path: abs,
+        repo: '',
+        rel: abs,
+        added: 0,
+        removed: 0,
+        isNew: false,
+        isBinary: false,
+        isUnread: false,
+        isOutside: true,
+        at: one.at,
+        hasMain: one.hasMain,
+        hasSub: one.hasSub,
+      }
+    }
+
+    const rel = abs.slice(repo.path.length + 1)
+    const count = counts.get(repo.path)?.get(rel)
+
+    return {
+      path: abs,
+      repo: reviewLabelOf(repo),
+      rel,
+      added: count?.added ?? 0,
+      removed: count?.removed ?? 0,
+      isNew: count?.isNew ?? false,
+      isBinary: count?.isBinary ?? false,
+      isUnread: count?.isUnread ?? false,
+      isOutside: false,
+      at: one.at,
+      hasMain: one.hasMain,
+      hasSub: one.hasSub,
+    }
+  })
+  const files = reviewRowsOf(entries)
+  const wanted = opts.selectPath ?? before.selectedPath
+  const selectedPath = files.some(one => one.path === wanted) ? wanted : files[0]?.path ?? ''
+  const row = files.find(one => one.path === selectedPath)
+  let selected: ReviewStore['selected'] = null
+  let error: string | undefined
+
+  try {
+    if (row?.isOutside === true) {
+      const full = await readTextOf($, selectedPath)
+
+      selected = {
+        path: selectedPath,
+        repo: '',
+        rel: selectedPath,
+        isOutside: true,
+        diff: '',
+        full: full.text,
+        added: 0,
+        removed: 0,
+        isNew: false,
+        isBinary: full.isBinary,
+        isUnread: full.isUnread,
+        isTruncated: full.isTrimmed,
+      }
+    } else if (row !== undefined) {
+      const repo = repoOfPath(repos, selectedPath)
+
+      if (repo !== undefined) {
+        const one = await readOneDiffOf($, repo.path, row.rel)
+
+        selected = { path: selectedPath, repo: row.repo, rel: row.rel, isOutside: false, ...one }
+      }
+    }
+  } catch (thrown) {
+    error = words.review.readFailed(String(thrown instanceof Error ? thrown.message : thrown))
+  }
+
+  const next: ReviewStore = {
+    files,
+    selectedPath,
+    selected,
+    at: await $.clock.now(),
+    ...(error === undefined ? {} : { error }),
+  }
+
+  await update($, review, prev => {
+    // A later refresh owns the page now; this answer is already stale.
+    if (generation !== reviewGeneration) {
+      return prev
+    }
+
+    const same =
+      JSON.stringify([prev.files, prev.selectedPath, prev.selected, prev.error]) ===
+      JSON.stringify([next.files, next.selectedPath, next.selected, next.error])
+
+    return same ? prev : next
+  })
+}
+
+/**
+ * One refresh at a time. A burst of writes leaves one follow-up pass behind it,
+ * and every caller that arrived during the run awaits that pass — not a new one
+ * each time. A late `selectPath` wins, since it is the person's latest choice.
+ */
+let reviewRun: Promise<void> | null = null
+let reviewPending: { opts: { selectPath?: string }; resolve: () => void; promise: Promise<void> } | null = null
+
+async function refreshReview($: EngineInterface, opts: { selectPath?: string } = {}): Promise<void> {
+  if (reviewRun !== null) {
+    if (reviewPending === null) {
+      let resolve!: () => void
+      const promise = new Promise<void>(r => {
+        resolve = r
+      })
+
+      reviewPending = { opts, resolve, promise }
+    } else if (opts.selectPath !== undefined) {
+      reviewPending.opts = opts
+    }
+
+    await reviewPending.promise
+
+    return
+  }
+
+  let current: { opts: { selectPath?: string }; resolve: (() => void) | null } = { opts, resolve: null }
+
+  while (true) {
+    reviewRun = runReview($, current.opts)
+
+    try {
+      await reviewRun
+    } finally {
+      reviewRun = null
+      current.resolve?.()
+    }
+
+    const next = reviewPending
+
+    if (next === null) {
+      return
+    }
+
+    reviewPending = null
+    current = next
+  }
+}
+
+/** A successful write tool joins the session's list, then the page re-reads its repo. */
+async function recordWrite($: EngineInterface, wire: string, e: object, isOk: boolean): Promise<void> {
+  if (!isOk || !isWriteTool(wire)) {
+    return
+  }
+
+  const path = editPathOf(e as Record<string, unknown>)
+
+  if (path === undefined) {
+    return
+  }
+
+  const cwd = await $.session.cwd().catch(() => '')
+  const at = await $.clock.now()
+  const source = (e as { agentId?: unknown }).agentId === undefined ? 'main' : 'sub'
+
+  await update($, edits, list => mergeEdit(list, { path: absolutePathOf(path, cwd), at, source }))
+  await refreshReview($)
+}
+
+/** One file expanded: the page moves to its whole diff and returns to the top. */
+async function selectReview($: EngineInterface, path: string): Promise<void> {
+  await refreshReview($, { selectPath: path })
+
+  const files = (await read($, review)).files
+  const index = Math.max(0, files.findIndex(one => one.path === path))
+  const current = (await read($, view)) as PaneState
+
+  await navigate($, {
+    view: { ...current, tab: 'review', index, isDetail: true, fullSection: null, path: [], pendingDelete: null },
+  })
+}
+
+/** A row: expand it, or collapse it when it is the one already open. */
+async function toggleReview($: EngineInterface, path: string): Promise<void> {
+  const current = (await read($, view)) as PaneState
+  const store = (await read($, review)) as ReviewStore
+
+  if (current.tab === 'review' && current.isDetail && store.selectedPath === path) {
+    await collapseReview($)
+
+    return
+  }
+
+  await selectReview($, path)
+}
+
+/** Back to the full list; the same file stays marked. */
+async function collapseReview($: EngineInterface): Promise<void> {
+  const current = (await read($, view)) as PaneState
+
+  await navigate($, { view: { ...current, tab: 'review', isDetail: false, fullSection: null, path: [] } })
+}
+
+/** `j` / `k`: the next or previous file in the list. */
+async function stepReview($: EngineInterface, delta: number): Promise<void> {
+  const current = (await read($, review)) as ReviewStore
+
+  if (current.files.length === 0) {
+    return
+  }
+
+  const at = current.files.findIndex(one => one.path === current.selectedPath)
+  const index = Math.min(current.files.length - 1, Math.max(0, (at < 0 ? 0 : at) + delta))
+  const next = current.files[index]
+
+  if (next !== undefined && next.path !== current.selectedPath) {
+    await selectReview($, next.path)
+  }
 }
 
 /**
@@ -684,6 +976,11 @@ export const register: Register = (on, options) => {
       await update($, view, () => migrated)
     }
 
+    // A panel reopened on the 改动 page reads today's files before its first draw.
+    if ((migrated as PaneState).tab === 'review') {
+      await refreshReview($)
+    }
+
     await resetEditor($, options)
     await hydrateTheme($, options)
 
@@ -719,10 +1016,18 @@ export const register: Register = (on, options) => {
   })
 
   on('command.run', { command: 'panel' }, async $ => {
+    const current = (await read($, view)) as PaneState
+
+    // Reopening on 改动 asks the files again: the pane may have been hidden for
+    // several turns, and the last list is not what the person is about to see.
+    if (current.tab === 'review') {
+      await refreshReview($)
+    }
+
     await $.ui.open({ id: PANE, title: TITLE, focus: true })
-    // The stretch the person last looked at is theirs to keep: only the page and the
-    // row reset, so a panel reopened answers where it was left.
-    await update($, view, prev => ({ ...prev, tab: 'spec', index: 0, isDetail: false, fullSection: null }))
+    // The stretch the person last looked at is theirs to keep: only the row and the
+    // detail reset, so a panel reopened answers where it was left.
+    await update($, view, prev => ({ ...prev, index: 0, isDetail: false, fullSection: null }))
 
     return { text: `${TITLE}已打开。` }
   })
@@ -833,6 +1138,10 @@ export const register: Register = (on, options) => {
   on('turn.complete', async ($, e, next) => {
     void refresh($)
 
+    // The turn's own start is read before it is closed: after `closeTurn` no
+    // open turn is left to say what this round was.
+    const openTurn = e.agentId === undefined ? openTurnOf(await read($, turns)) : undefined
+
     // The person's own round rings once: a dead stop rings the error, a subagent's
     // round rings nothing (its answer is not the one the person is waiting on).
     if (e.agentId === undefined) {
@@ -863,6 +1172,37 @@ export const register: Register = (on, options) => {
       await refreshUsage($)
     }
 
+    // The person's own round ends on the 改动 page: this round's newest write is
+    // selected when there was one. A hidden pane only stores the page, so the
+    // next `/panel` lands there; a visible one moves at once.
+    if (e.agentId === undefined) {
+      const since = openTurn?.at ?? (await $.clock.now()) - Math.max(0, Number(e.durationMs ?? 0))
+      const latest = latestSince(await read($, edits), since)
+
+      await refreshReview($, latest === undefined ? {} : { selectPath: latest.path })
+
+      const current = (await read($, view)) as PaneState
+      const store = (await read($, review)) as ReviewStore
+      const at = Math.max(0, store.files.findIndex(one => one.path === store.selectedPath))
+      const nextView: PaneState = {
+        ...current,
+        tab: 'review',
+        index: at,
+        isDetail: false,
+        fullSection: null,
+        path: [],
+        pendingDelete: null,
+      }
+
+      if (await paneIsShown($)) {
+        await navigate($, { view: nextView, diff: null, file: null })
+      } else {
+        await update($, view, () => nextView)
+        await update($, diff, () => null)
+        await update($, file, () => null)
+      }
+    }
+
     return next(e)
   })
 
@@ -878,6 +1218,12 @@ export const register: Register = (on, options) => {
     const ran = await next(e)
     const isDenied = 'deny' in ran && ran.deny !== undefined
     const isOk = !isDenied && !('isError' in ran && ran.isError === true)
+
+    // A successful write joins the 改动 page's list; a failure to record it never
+    // fails the call itself.
+    await recordWrite($, wire, e, isOk).catch(thrown => {
+      $.ui.log(`bench: 改动列表未记录 — ${String(thrown instanceof Error ? thrown.message : thrown)}`)
+    })
 
     if (e.agentId === undefined && wire !== 'AskUserQuestion') {
       const finishedAt = await $.clock.now()
@@ -1105,6 +1451,7 @@ export const register: Register = (on, options) => {
         branches: await read($, branches),
         diff: await read($, diff),
         file: await read($, file),
+        review: (await read($, review)) as ReviewStore,
         scroll: await read($, scrollInfo),
       }
       const actions = {
@@ -1120,6 +1467,11 @@ export const register: Register = (on, options) => {
             await update($, agents, prev => ({ list: reconcileAgents(prev.list, seen, now) }))
           }
 
+          // The 改动 page is read on the way in, so it never flashes an old list.
+          if (next.tab === 'review') {
+            await refreshReview($)
+          }
+
           await navigate($, { view: { ...next, pendingDelete: null }, diff: null, file: null })
         },
         toggleSound: async (key: keyof SoundSettings) => {
@@ -1132,6 +1484,54 @@ export const register: Register = (on, options) => {
         },
         closeFile: () => navigate($, { file: null }),
         closeDiff: () => navigate($, { diff: null }),
+        toggleReviewFile: async (path: string) => {
+          await toggleReview($, path)
+        },
+        collapseReview: async () => {
+          await collapseReview($)
+        },
+        stepReviewFile: async (delta: number) => {
+          await stepReview($, delta)
+        },
+        openReviewFile: async () => {
+          const current = (await read($, review)) as ReviewStore
+          const selected = current.selected
+
+          if (selected === null) {
+            return
+          }
+
+          const chosen = await read($, editor)
+
+          if (selected.isOutside) {
+            await openPath($, selected.path, chosen.current, value => navigate($, { file: value }))
+
+            return
+          }
+
+          await editFile(
+            $,
+            selected.repo === '根目录' ? '.' : selected.repo,
+            selected.rel,
+            chosen.current,
+            value => navigate($, { file: value }),
+          )
+        },
+        copyReviewPath: async (surface: RenderSurface) => {
+          const current = (await read($, review)) as ReviewStore
+
+          if (current.selectedPath === '') {
+            return
+          }
+
+          const words = stringsOf((await read($, lang)) as 'zh' | 'en')
+          const copied = await $.ui.copy({ text: current.selectedPath, surface })
+
+          await flash($, copied.isCopied ? words.review.copied : words.review.copyFailed(copied.reason))
+        },
+        refreshReview: async () => {
+          await refreshReview($)
+        },
         showSection: (section: 'input' | 'answer' | null) => navigateSection($, section),
         showFile: (repo: string, rel: string) => openFile($, repo, rel, value => navigate($, { file: value })),
         openDiff: (repo: string) =>

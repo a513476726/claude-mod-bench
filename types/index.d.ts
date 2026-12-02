@@ -211,9 +211,75 @@ export type Prompt = {
   createdAt: number
 }
 
+/**
+ * One file this session's write tools touched: its absolute path, the latest
+ * successful call, how many calls wrote it, and which loop wrote it.
+ */
+export type FileEdit = {
+  /** Absolute path, as the tool named it. */
+  path: string
+  /** Epoch ms of the latest successful write. */
+  at: number
+  /** How many successful writes named this path. */
+  count: number
+  /** Written by the person's own loop at least once. */
+  hasMain: boolean
+  /** Written by a subagent or teammate at least once. */
+  hasSub: boolean
+}
+
+/** One row of the 改动 page: a file that still differs from HEAD, or one outside every repo. */
+export type ReviewFile = {
+  /** Absolute path, the stable key across re-sorts. */
+  path: string
+  /** Repo label, `根目录` for the workspace root, empty for a file outside every repo. */
+  repo: string
+  /** Path inside the repo, or the absolute path when outside. */
+  rel: string
+  added: number
+  removed: number
+  isNew: boolean
+  isBinary: boolean
+  isUnread: boolean
+  /** No repo contains it: it can be opened, not diffed. */
+  isOutside: boolean
+  /** Which loop wrote it; `both` when the person's loop and a subagent both did. */
+  source: 'main' | 'sub' | 'both'
+  /** Epoch ms of the latest write, for the newest-first order. */
+  at: number
+}
+
+/** What the content area draws for the selected file: its diff and its whole text. */
+export type ReviewRead = {
+  path: string
+  repo: string
+  rel: string
+  isOutside: boolean
+  /** The unified diff against HEAD; empty for a new/untracked file. */
+  diff: string
+  /** The file as it stands now, for the 整个文件 reading. */
+  full: string
+  added: number
+  removed: number
+  isNew: boolean
+  isBinary: boolean
+  isUnread: boolean
+  isTruncated: boolean
+}
+
+/** What the 改动 page reads: the rows, the selected file's reading, and why it failed. */
+export type ReviewStore = {
+  files: ReviewFile[]
+  /** The path the person selected; empty when nothing is selected. */
+  selectedPath: string
+  selected: ReviewRead | null
+  /** Epoch ms of the last completed read. */
+  at: number
+  error?: string
+}
+
 /** Which built-in theme the panel draws with. */
 export type ThemeId = 'lazygit-focus' | 'gruvbox-warm' | 'charm-crush'
-
 /** The terminal background polarity a theme's palette is read at. */
 export type SurfaceMode = 'dark' | 'light'
 
@@ -336,6 +402,10 @@ declare module 'claude-code' {
       /** The theme the panel draws with, its surface, and why a write failed. */
       theme: Shaped<ThemeAtomState>
       sounds: Shaped<SoundSettings>
+      /** Every file this session's write tools touched, merged by path. */
+      edits: Shaped<FileEdit[]>
+      /** The 改动 page's rows and the selected file's diff/text. */
+      review: Shaped<ReviewStore>
       view: Shaped<{
         tab: string
         index: number

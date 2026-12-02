@@ -77,7 +77,7 @@ async function entered($: Engine) {
   return await enteredAt($, 100)
 }
 
-test('the fourth tab is 更多, and 4 brings it up', async ($, on) => {
+test('the last tab is 更多, and 5 brings it up', async ($, on) => {
   quiet(on)
   await $.session.start({ cwd: '/nowhere', surface: 'terminal', isInteractive: true })
 
@@ -88,7 +88,7 @@ test('the fourth tab is 更多, and 4 brings it up', async ($, on) => {
 
   expect(tab).toBeDefined()
   expect(String(tab?.props?.label)).toContain('更多')
-  expect(tab?.props?.hotkey).toBe('4')
+  expect(tab?.props?.hotkey).toBe('5')
 
   await ui.unmount()
 })
@@ -377,14 +377,14 @@ test('a copy that cannot be saved still counts, and says why', async ($, on) => 
   await ui.unmount()
 })
 
-test('the footer counts four tabs', async ($, on) => {
+test('the footer counts five tabs', async ($, on) => {
   quiet(on)
   await $.session.start({ cwd: '/nowhere', surface: 'terminal', isInteractive: true })
 
   const ui = await mountOf($)
   const page = (await ui.findAll({ type: 'Text' })).map(one => String(one.text ?? '')).join('\n')
 
-  expect(page).toContain('1–4 页签')
+  expect(page).toContain('1–5 页签')
 
   await ui.unmount()
 })
@@ -463,17 +463,17 @@ test('the editor row shows the current choice, and a choice is written to config
   await ui.unmount()
 })
 
-test('four tabs still fit a 24-column row', async ($, on) => {  quiet(on)
+test('five tabs still fit a 24-column row', async ($, on) => {  quiet(on)
   await $.session.start({ cwd: '/nowhere', surface: 'terminal', isInteractive: true })
 
   const ui = await mountOf($, 24)
   const tabs = ((await ui.findAll({ type: 'Button' })) as { key?: string; props?: { key?: string } }[]).filter(one =>
     String(one.props?.key ?? one.key ?? '').startsWith('tab-'),
   )
-  expect(tabs).toHaveLength(4)
+  expect(tabs).toHaveLength(5)
 
   // The same rule the renderer uses: labels, chrome, gaps and the count.
-  for (const columns of [24, 40, 48, 56, 80]) {
+  for (const columns of [24, 40, 48, 56, 64, 80]) {
     expect(tabRowCellsOf(columns, 1)).toBeLessThanOrEqual(columns)
   }
 

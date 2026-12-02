@@ -1,10 +1,11 @@
 import type { EngineInterface, PluginOptions, RenderElement, RenderSurface, UiPressArgument } from 'claude-code'
 
-import type { AgentRow, Branch, Meter, ResolvedTheme, ScanState, SoundSettings, SpecChange, SurfaceChoice, ThemeAtomState } from '../types'
+import type { AgentRow, Branch, Meter, ResolvedTheme, ReviewFile, ReviewStore, ScanState, SoundSettings, SpecChange, SurfaceChoice, ThemeAtomState } from '../types'
 import { statsOf } from './conversation'
 import { closeoutOf } from './closeout'
 import { type DiffGroup, type DiffShown, type FileShown } from './files'
-import { cellsOf, clipBranch, ctxOf, endClip, fitBranch, fold, kmOf, padCells, spanOf, whenOf, wrapKeep } from './format'
+import { cellsOf, clipBranch, ctxOf, endClip, fitBranch, fold, kmOf, lineWindowOf, padCells, spanOf, timeOf, whenOf, wrapKeep } from './format'
+import { windowOf } from './review'
 import { failuresOf, groupFailures, isLooping } from './failure'
 import { quotaOf, usdOf, type BreakdownRow, type BreakdownStore } from './meter'
 import {
@@ -95,7 +96,7 @@ export function promptTailOf(
 }
 
 export function tabTextOf(theme: ResolvedTheme, columns: number, label: string, short: string, hint: string): string {
-  return columns < 40 ? short : tabLabelOf(theme, label, hint)
+  return columns < 48 ? short : tabLabelOf(theme, label, hint)
 }
 
 export function tabRowCellsOf(columns: number, count: number, theme?: ResolvedTheme): number {
@@ -105,17 +106,18 @@ export function tabRowCellsOf(columns: number, count: number, theme?: ResolvedTh
   return (
     2 +
     labels +
-    (columns >= 56 ? 4 * (TABS.length - 1) : 0) +
-    (TABS.length - 1) +
+    (columns >= 48 ? TABS.length - 1 : 0) +
+    (columns >= 64 ? 4 * (TABS.length - 1) : 0) +
     (columns >= 40 ? cellsOf(`${count} 项`) + 1 : 0)
   )
 }
 
 export const TABS = [
   { id: 'conversation', label: '会话', short: '会话', hint: '1' },
-  { id: 'spec', label: '变更', short: '变更', hint: '2' },
-  { id: 'agent', label: '代理', short: '代理', hint: '3' },
-  { id: 'more', label: '更多', short: '更多', hint: '4' },
+  { id: 'review', label: '改动', short: '改动', hint: '2' },
+  { id: 'spec', label: '变更', short: '变更', hint: '3' },
+  { id: 'agent', label: '代理', short: '代理', hint: '4' },
+  { id: 'more', label: '更多', short: '更多', hint: '5' },
 ] as const
 
 /** The OpenSpec row at its widest; narrower pages drop columns from the right. */
@@ -175,6 +177,25 @@ export function soundColsOf(columns: number): Col[] {
     { key: 'tag', width: tagWidth(columns) },
     { key: 'name' },
   ]
+}
+
+/** The 改动 page's rows: the source drops first, then the repo, then the path clips. */
+export function reviewColsOf(columns: number): Col[] {
+  const cols: Col[] = [{ key: 'cur', width: 2 }]
+
+  if (columns >= 48) {
+    cols.push({ key: 'repo', width: 14 })
+  }
+
+  cols.push({ key: 'counts', width: 10 })
+
+  if (columns >= 64) {
+    cols.push({ key: 'source', width: 2 })
+  }
+
+  cols.push({ key: 'name' })
+
+  return cols
 }
 
 /** One optional reading at the end of the conversation rail. */
@@ -279,6 +300,8 @@ export type PaneData = {
   branches: Branch[]
   diff: DiffShown | null
   file: FileShown | null
+  /** The 改动 page's rows and the selected file's diff/text. */
+  review: ReviewStore
   /** Where the engine's window stood on this page, and how many rows the tree has. */
   scroll: { contentRows: number; page: string }
 }
@@ -346,6 +369,18 @@ export type PaneActions = {
   previewSound: (key: keyof SoundSettings) => Promise<void>
   closeFile: () => Promise<void>
   closeDiff: () => Promise<void>
+  /** Expand one file on the 改动 page; the same file collapses. */
+  toggleReviewFile: (path: string) => Promise<void>
+  /** Collapse the expanded file and return to the list. */
+  collapseReview: () => Promise<void>
+  /** `j` / `k`: the next or previous file on the 改动 page. */
+  stepReviewFile: (delta: number) => Promise<void>
+  /** Open the selected 改动 file in the configured editor (or the pane). */
+  openReviewFile: () => Promise<void>
+  /** Copy the selected 改动 file's path, saying how it went in the footer. */
+  copyReviewPath: (surface: RenderSurface) => Promise<void>
+  /** Re-read the 改动 page now. */
+  refreshReview: () => Promise<void>
   /** Show one body of the open detail whole, or (`null`) come back to the detail. */
   showSection: (section: 'input' | 'answer' | null) => Promise<void>
   showFile: (repo: string, rel: string) => Promise<void>
@@ -380,7 +415,7 @@ export type PaneActions = {
 /** What `$.ui.resolve` hands the drawing: the element table of the surface in force. */
 type RenderKit = Record<'Box' | 'Text' | 'Button', (props: Record<string, unknown>) => RenderElement>
 
-type CodeKit = (props: { source: string; format?: 'source' | 'diff'; path?: string }) => RenderElement
+type CodeKit = (props: { source: string; format?: 'source' | 'diff'; path?: string; wrap?: 'wrap' | 'truncate-end' }) => RenderElement
 
 type PaneRenderProps = {
   props: { scroll: { offset: number; bodyRows: number }; bodyColumns: number }
@@ -452,6 +487,10 @@ export async function drawPane(
   )
 
   /** The tab row: the theme's own label shape, one plain button per tab. */
+  const tabCount = state.tab === 'review' ? data.review.files.length : items.length
+  // A three-digit count beside five tabs is the one thing that can still push a
+  // 48-column row past the page; the count steps aside rather than overflow.
+  const showTabCount = columns >= 40 && tabRowCellsOf(columns, tabCount) <= columns
   const tabBar = (
     <Box flexDirection="row">
       <Text> </Text>
@@ -462,7 +501,7 @@ export async function drawPane(
         const pick = () => actions.navigateTab({ ...state, tab: one.id, index: 0, isDetail: false, fullSection: null, path: [] })
 
         // The engine draws a hotkey only on its own Button, and only as `[ label ]`.
-        // Wide panes keep the 1–4 keys that way; a selected tab, and every tab in
+        // Wide panes keep the 1–5 keys that way; a selected tab, and every tab in
         // a narrow pane, use the theme's own label shape.
         const node = isOn ? (
           <Button key={`tab-${one.id}`} label={` ${label} `} plain onPress={pick}>
@@ -474,7 +513,7 @@ export async function drawPane(
               {label}
             </Text>
           </Button>
-        ) : columns >= 56 ? (
+        ) : columns >= 64 ? (
           <Button key={`tab-${one.id}`} label={` ${plainLabel} `} hotkey={one.hint} dimColor onPress={pick} />
         ) : (
           <Button key={`tab-${one.id}`} label={` ${label} `} plain onPress={pick}>
@@ -482,10 +521,12 @@ export async function drawPane(
           </Button>
         )
 
-        return at === 0 ? [node] : [<Text key={`tab-gap-${one.id}`}> </Text>, node]
+        // Below 48 columns the five short names sit side by side: one cell of gap
+        // each would overflow a 24-column pane.
+        return at === 0 || columns < 48 ? [node] : [<Text key={`tab-gap-${one.id}`}> </Text>, node]
       })}
       <Box flexGrow={1} />
-      {columns >= 40 ? <Text color={inkColor(theme, 'muted')}>{`${items.length} 项`}</Text> : null}
+      {showTabCount ? <Text color={inkColor(theme, 'muted')}>{`${tabCount} 项`}</Text> : null}
       <Text> </Text>
     </Box>
   )
@@ -1150,6 +1191,291 @@ export async function drawPane(
     )
   }
 
+  /**
+   * The 改动 page: one scrolling page. Collapsed it lists every file this session
+   * wrote; a row expands into that file's whole diff, and the other files float
+   * in a small window at the viewport's bottom so switching never needs a scroll
+   * back. One file at a time; `b` collapses.
+   */
+  const reviewPage = () => {
+    const store = data.review
+    const files = store.files
+    const selected = store.selected
+    const selectedPath = store.selectedPath
+    const index = Math.max(0, files.findIndex(one => one.path === selectedPath))
+    const isFull = (state.fullSection as unknown as string | null) === 'file'
+    const expanded = state.isDetail && files.length > 0
+    const keys = columns < 48 ? words.tabKeysShort : words.tabKeys
+
+    const setMode = (full: boolean) => {
+      void actions.setView({ ...state, fullSection: full ? ('file' as unknown as PaneState['fullSection']) : null })
+    }
+
+    const countText = (one: ReviewFile) =>
+      one.isUnread ? '?' : one.isBinary ? words.review.binary : `+${one.added} -${one.removed}`
+
+    const reviewRow = (one: ReviewFile, at: number) => {
+      const selectedRow = one.path === selectedPath || (!expanded && at === index)
+      const cols = reviewColsOf(columns)
+      const widths = widthsOf(cols, inner - SP.inline)
+      const at0 = (key: string) => cols.findIndex(column => column.key === key)
+      const cell = (key: string, value: string) => {
+        const pos = at0(key)
+
+        return pos === -1 ? '' : padCells(endClip(value, widths[pos] ?? 1), widths[pos] ?? 1)
+      }
+      const countsW = widths[at0('counts')] ?? 10
+      const pair = `+${one.added} -${one.removed}`
+      const plus = `+${one.added}`
+      const minus = `-${one.removed}`
+      const countsRoom = Math.max(0, countsW - cellsOf(plus) - 1 - cellsOf(minus))
+      const fits = cellsOf(pair) <= countsW
+      const gap = ' '.repeat(SP.group)
+
+      return (
+        <Box key={`review-${one.path}`} flexDirection="row">
+          <Button
+            key={`review-row:${one.path}`}
+            plain
+            label={`${one.rel} ${countText(one)}`}
+            onPress={() => void actions.toggleReviewFile(one.path)}
+          >
+            <Text wrap="truncate-end">
+              <Text>{' '.repeat(SP.inline)}</Text>
+              <Text color={selectedRow ? inkColor(theme, 'accent') : undefined}>
+                {selectedRow ? `${theme.glyphs.activeMarker} ` : '  '}
+              </Text>
+              {at0('repo') === -1 ? null : (
+                <Text color={inkColor(theme, 'muted')}>{`${gap}${cell('repo', one.isOutside ? words.review.outsideTag : one.repo)}`}</Text>
+              )}
+              {one.isUnread ? (
+                <Text color={toneColor(theme, 'warning')}>{`${gap}${cell('counts', '?')}`}</Text>
+              ) : one.isBinary ? (
+                <Text color={inkColor(theme, 'muted')}>{`${gap}${cell('counts', words.review.binary)}`}</Text>
+              ) : fits ? (
+                <Text>
+                  {`${gap}`}
+                  <Text color={toneColor(theme, 'success')}>{plus}</Text>
+                  <Text color={toneColor(theme, 'error')}>{` ${minus}`}</Text>
+                  <Text>{' '.repeat(countsRoom)}</Text>
+                </Text>
+              ) : (
+                <Text color={inkColor(theme, 'muted')}>{`${gap}${cell('counts', pair)}`}</Text>
+              )}
+              {at0('source') === -1 ? null : (
+                <Text color={theme.colors.accentSecondary}>{`${gap}${cell('source', one.source === 'main' ? '' : words.review.sourceSub)}`}</Text>
+              )}
+              <Text bold={selectedRow}>{`${gap}${cell('name', one.rel)}`}</Text>
+            </Text>
+          </Button>
+        </Box>
+      )
+    }
+
+    if (!expanded) {
+      const summary = files.length === 0 ? '' : words.review.summary(files.length, timeOf(files[0]?.at ?? 0))
+      const foot = state.flash?.text ?? (files.length === 0 ? '' : words.review.listFooter(files.length))
+
+      return (
+        <Box flexDirection="column" width={columns} {...framePropsOf(theme)}>
+          {tabBar}
+          <Text color={inkColor(theme, 'frame')}>{themeRuleOf(theme, inner)}</Text>
+          {summary === '' ? null : (
+            <Text color={inkColor(theme, 'muted')}>{`${' '.repeat(SP.inline)}${endClip(summary, Math.max(4, inner - SP.inline))}`}</Text>
+          )}
+          <Text color={inkColor(theme, 'frame')}>{themeRuleOf(theme, inner)}</Text>
+          {files.length === 0
+            ? noteAt(store.error ?? words.review.empty)
+            : <Box flexDirection="column">{files.map((one, at) => reviewRow(one, at))}</Box>}
+          <Text color={inkColor(theme, 'frame')}>{themeRuleOf(theme, inner)}</Text>
+          <Text color={inkColor(theme, 'muted')}>{footerOf(foot, keys, inner)}</Text>
+          {branches.length > 0 ? branchRail() : null}
+        </Box>
+      )
+    }
+
+    // Expanded: the file's own page. The whole diff is handed to Code; the
+    // engine scrolls the page, and only the stored 60k cap can cut it.
+    const modeButtons = columns < 64 ? (
+      <Button
+        key="review-mode"
+        label={isFull ? words.review.full : words.review.diff}
+        plain
+        onPress={() => setMode(!isFull)}
+      >
+        <Text color={inkColor(theme, 'accent')}>{isFull ? words.review.full : words.review.diff}</Text>
+      </Button>
+    ) : (
+      <>
+        <Button key="review-diff" label={words.review.diff} plain onPress={() => setMode(false)}>
+          <Text color={isFull ? inkColor(theme, 'muted') : inkColor(theme, 'accent')} bold={!isFull}>{words.review.diff}</Text>
+        </Button>
+        <Text> </Text>
+        <Button key="review-full" label={words.review.full} plain onPress={() => setMode(true)}>
+          <Text color={isFull ? inkColor(theme, 'accent') : inkColor(theme, 'muted')} bold={isFull}>{words.review.full}</Text>
+        </Button>
+      </>
+    )
+    const openButton = (
+      <Button key="review-open" label={words.review.open} plain onPress={() => void actions.openReviewFile()}>
+        <Text color={inkColor(theme, 'accent')}>{words.review.open}</Text>
+      </Button>
+    )
+    const copyLabel = columns < 64 ? words.review.copyShort : words.review.copyPath
+    const copyButton = (
+      <Button key="review-copy" label={copyLabel} plain onPress={(press: UiPressArgument) => void actions.copyReviewPath(press.surface)}>
+        <Text color={inkColor(theme, 'muted')}>{copyLabel}</Text>
+      </Button>
+    )
+    const pair = `+${selected?.added ?? 0} -${selected?.removed ?? 0}`
+    const countsNode = cellsOf(pair) <= 12 ? (
+      <>
+        <Text color={toneColor(theme, 'success')}>{`+${selected?.added ?? 0}`}</Text>
+        <Text color={toneColor(theme, 'error')}>{` -${selected?.removed ?? 0}`}</Text>
+      </>
+    ) : (
+      <Text color={inkColor(theme, 'muted')}>{endClip(pair, 12)}</Text>
+    )
+    const pathLines = wrapKeep(selected?.rel ?? '', Math.max(8, inner - SP.inline * 2), 0)
+    const header = (
+      <Box flexDirection="column">
+        {pathLines.map((line, at) => (
+          <Text key={`review-path-${at}`} color={inkColor(theme, 'accent')} bold>
+            {`${' '.repeat(SP.inline)}${line}`}
+          </Text>
+        ))}
+        <Box flexDirection="row">
+          <Text>{' '.repeat(SP.inline)}</Text>
+          {modeButtons}
+          <Box flexGrow={1} />
+          {countsNode}
+          <Text> </Text>
+          {openButton}
+          <Text> </Text>
+          {copyButton}
+          <Text> </Text>
+        </Box>
+      </Box>
+    )
+
+    // The text handed to Code, kept beside the tree so the pinned hint can say
+    // which line of it the person is looking at.
+    let shownText = ''
+    const body = (() => {
+      if (selected === null) {
+        return noteAt(store.error ?? words.review.reading)
+      }
+
+      if (selected.isOutside) {
+        return noteAt(words.review.outside)
+      }
+
+      if (selected.isBinary) {
+        return noteAt(words.review.binary)
+      }
+
+      if (selected.isUnread) {
+        return noteAt(words.review.unread)
+      }
+
+      const text = isFull || selected.isNew ? selected.full : selected.diff
+
+      if (text.trim() === '') {
+        return noteAt(selected.isNew ? words.review.emptyNew : words.review.empty)
+      }
+
+      const isDiff = !isFull && !selected.isNew && text.includes('@@')
+
+      shownText = text
+
+      return (
+        <Box flexDirection="column">
+          {Code({ source: text, format: isDiff ? 'diff' : 'source', path: selected.rel, wrap: 'truncate-end' })}
+        </Box>
+      )
+    })()
+    const totalLines = shownText === '' ? 0 : shownText.split('\n').length
+    // Rows before the Code block: tab, rule, path lines, action row, rule.
+    const lead = pathLines.length + 4
+    const position = totalLines === 0
+      ? ''
+      : hintOf(offset - lead, rows, totalLines, columns)
+
+    // The other files, pinned to the viewport's bottom: five rows (three on a
+    // short pane), the one being read marked. Clicking one switches; `j`/`k`
+    // walk the same list, so every file is one key away.
+    const floatRows = files.length > 1 ? Math.min(rows < 16 ? 3 : 5, files.length) : 0
+    const floatLabel = position === '' ? `改动 ${files.length} 个 · j/k 切换` : position
+    const float = floatRows === 0 ? null : (() => {
+      const win = windowOf(index, files.length, floatRows)
+      const top = Math.max(0, offset + rows - floatRows - 1 - theme.frameRows)
+      const lineOf = (one: ReviewFile) => {
+        const marker = one.path === selectedPath ? theme.glyphs.activeMarker : ' '
+        const repo = columns >= 48
+          ? `${padCells(endClip(one.isOutside ? words.review.outsideTag : one.repo, 14), 14)}  `
+          : ''
+        const source = columns >= 64 ? `${one.source === 'main' ? ' ' : words.review.sourceSub}  ` : ''
+        const room = Math.max(4, inner - 2 - cellsOf(repo) - 10 - cellsOf(source))
+
+        return padCells(`${marker} ${repo}${padCells(countText(one), 10)}${source}${endClip(one.rel, room)}`, inner)
+      }
+
+      return (
+        <Box position="absolute" top={top} left={theme.useFrame ? 1 : 0} width={inner} flexDirection="column">
+          <Box flexDirection="row">
+            <Text color={inkColor(theme, 'muted')}>
+              {padCells(endClip(`${' '.repeat(SP.inline)}${floatLabel}`, Math.max(4, inner - 12)), Math.max(4, inner - 12))}
+            </Text>
+            <Button key="review-prev" label="k" hotkey="k" dimColor onPress={() => void actions.stepReviewFile(-1)} />
+            <Text> </Text>
+            <Button key="review-next" label="j" hotkey="j" dimColor onPress={() => void actions.stepReviewFile(1)} />
+          </Box>
+          {files.slice(win.start, win.start + win.shown).map(one => (
+            <Button
+              key={`review-float:${one.path}`}
+              plain
+              label={one.rel}
+              onPress={() => void actions.toggleReviewFile(one.path)}
+            >
+              <Text
+                color={one.path === selectedPath ? inkColor(theme, 'accent') : inkColor(theme, 'muted')}
+                bold={one.path === selectedPath}
+              >
+                {lineOf(one)}
+              </Text>
+            </Button>
+          ))}
+        </Box>
+      )
+    })()
+
+    return (
+      <Box flexDirection="column" width={columns} position="relative" {...framePropsOf(theme)}>
+        {tabBar}
+        <Text color={inkColor(theme, 'frame')}>{themeRuleOf(theme, inner)}</Text>
+        {header}
+        <Text color={inkColor(theme, 'frame')}>{themeRuleOf(theme, inner)}</Text>
+        {body}
+        <Text color={inkColor(theme, 'frame')}>{themeRuleOf(theme, inner)}</Text>
+        <Box flexDirection="row">
+          <Text color={inkColor(theme, 'muted')}>
+            {`${' '.repeat(SP.inline)}${endClip(state.flash?.text ?? words.review.expandedFooter(index + 1, files.length), Math.max(4, inner - SP.inline - 10))}`}
+          </Text>
+          <Box flexGrow={1} />
+          <Button key="review-collapse" label={words.review.collapse} hotkey="b" dimColor onPress={() => void actions.collapseReview()} />
+          <Text> </Text>
+        </Box>
+        {floatRows > 0 ? <Box height={floatRows + 1} /> : <Box height={1} />}
+        {floatRows === 0 && position !== '' ? (
+          <Box position="absolute" top={Math.max(0, offset + rows - 1 - theme.frameRows)} right={SP.inline + 1}>
+            <Text dimColor>{position}</Text>
+          </Box>
+        ) : null}
+        {float}
+      </Box>
+    )
+  }
+
   /** One category of the context breakdown: name, tokens and share, in that order. */
   const breakdownLine = (row: BreakdownRow, isTotal: boolean) => {
     const tail = `${kmOf(row.tokens)} · ${row.percent}%`
@@ -1526,6 +1852,14 @@ export async function drawPane(
       onBack: actions.closeDiff,
       isScrollable: false,
     })
+  }
+
+  // ------------------------------------------------------------------- review
+
+  // The 改动 page owns its whole drawing once its own file/diff sub-pages have
+  // had their turn: it must not be mistaken for the "more" list below.
+  if (state.tab === 'review') {
+    return reviewPage()
   }
 
   // ------------------------------------------------------------ call / drill pages
@@ -2084,8 +2418,11 @@ function SectionBody(props: {
 
 /** The position hint, compacted until it fits the panel's width. */
 export function hintOf(offset: number, bodyRows: number, contentRows: number, columns: number): string {
-  const n = contentRows > 0 ? Math.min(offset + 1, contentRows) : offset + 1
-  const m = contentRows
+  const window = lineWindowOf(offset, bodyRows, contentRows)
+  // The reading speaks for the viewport's bottom edge: at the end it is the last
+  // line, so scrolling to the bottom says M/M rather than M−rows+1.
+  const n = window.total > 0 ? window.last : offset + 1
+  const m = window.total
   const candidates = m > 0
     ? columns >= 40
       ? [`第 ${n}/${m} 行 · ↑↓ 滚动`, `${n}/${m} · ↑↓ 滚动`, `${n}/${m}`]
@@ -2184,6 +2521,10 @@ export function emptyOf(tab: TabId, words = stringsOf('zh')): string {
 
   if (tab === 'conversation') {
     return words.empty.conversation
+  }
+
+  if (tab === 'review') {
+    return words.review.empty
   }
 
   if (tab === 'agent') {

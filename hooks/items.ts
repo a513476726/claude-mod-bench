@@ -7,7 +7,7 @@ import { groupOf, type Group } from './scan'
 import { STATUS_TAG, type Tone } from './ui'
 
 /** The page and tab the detail is read from. */
-export type TabId = 'conversation' | 'spec' | 'agent' | 'more'
+export type TabId = 'conversation' | 'review' | 'spec' | 'agent' | 'more'
 
 
 /** The order the stretches stand in, and what each is called on its heading. */
@@ -275,6 +275,11 @@ export function itemsOf(
   if (tab === 'agent') {
     // Nothing is drawn until iteration 4 fills the roster; the page's own empty
     // state is the only row it has.
+    return []
+  }
+
+  if (tab === 'review') {
+    // The 改动 page draws its own rows from the review store, never from here.
     return []
   }
 

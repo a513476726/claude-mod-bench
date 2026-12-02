@@ -1,6 +1,6 @@
 import { expect, mock, test } from 'claude-code/testing'
 
-import { capMark, capText, cellsOf, wrapKeep, wrapName } from './format'
+import { capMark, capText, cellsOf, lineWindowOf, wrapKeep, wrapName } from './format'
 import { hintOf, listWindow } from './panes'
 import { SP, STATUS_TAG, agentStatusWordOf, badgeModeOf, footerOf, framePropsOf, inkColor, lineOf, pageTitleOf, rowOf, ruleOf, statusBadgeFor, statusToneOf, statusWordOf, tabLabelOf, tagOf, tagWidth, themeRowOf, themeRuleOf, toneColor, widthsOf } from './ui'
 import { resolveTheme } from './theme'
@@ -195,12 +195,22 @@ test('a list window leaves a row for the notice, and never slices negative', () 
   expect(listWindow(1_000, 8, 5)).toEqual({ shown: 200, hidden: 800 })
 })
 
-test('the position hint compacts to the width and clamps N', () => {
-  expect(hintOf(9, 10, 100, 80)).toBe('第 10/100 行 · ↑↓ 滚动')
-  expect(hintOf(9, 10, 100, 30)).toBe('10/100 · ↑↓ 滚动')
-  expect(hintOf(9, 10, 100, 24)).toBe('10/100')
+test('the position hint compacts to the width and reaches M/M at the bottom', () => {
+  // `last` is the viewport's bottom line: at the top it is how far the screen
+  // reaches, and at the end it is the total, so scrolling to the bottom says M/M.
+  expect(hintOf(9, 10, 100, 80)).toBe('第 19/100 行 · ↑↓ 滚动')
+  expect(hintOf(9, 10, 100, 30)).toBe('19/100 · ↑↓ 滚动')
+  expect(hintOf(9, 10, 100, 24)).toBe('19/100')
   expect(hintOf(9, 10, 0, 80)).toBe('↑↓ 滚动 · 第 10 行')
+  expect(hintOf(90, 10, 100, 80)).toBe('第 100/100 行 · ↑↓ 滚动')
   expect(hintOf(99, 10, 100, 80)).toBe('第 100/100 行 · ↑↓ 滚动')
+})
+
+test('a line window clamps at both ends and counts a header above the block', () => {
+  expect(lineWindowOf(0, 10, 100)).toEqual({ first: 1, last: 10, total: 100, isEnd: false })
+  expect(lineWindowOf(90, 10, 100)).toEqual({ first: 91, last: 100, total: 100, isEnd: true })
+  expect(lineWindowOf(-5, 20, 42)).toEqual({ first: 1, last: 15, total: 42, isEnd: false })
+  expect(lineWindowOf(100, 10, 42)).toEqual({ first: 42, last: 42, total: 42, isEnd: true })
 })
 
 test('wrapKeep keeps every character and the leading whitespace', () => {

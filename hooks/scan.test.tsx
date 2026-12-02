@@ -173,6 +173,9 @@ test('the walk starts where the session opened, not where it stands now', async 
 
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
 
+  // The turn ended on the 改动 page; the walk's answer is a tab away.
+  await ui.press({ key: 'tab-spec' })
+
   expect(await ui.find({ type: 'Text', text: /add-x/ })).toBeDefined()
 
   await ui.unmount()
@@ -363,6 +366,9 @@ test('a scan that fails keeps the list the person last saw', async ($, on) => {
   // The session loses its folder: the walk cannot say what is in it any more.
   cwdNow = () => undefined
   await $.turn.complete({ turnId: 't', reason: 'answer', durationMs: 1, answer: 'ok' } as never).catch(() => undefined)
+
+  // The turn ends on the 改动 page; the unchanged list is one tab back.
+  await ui.press({ key: 'tab-spec' })
 
   // The same drawing, redrawn from the store the failed read left alone.
   expect(await ui.find({ type: 'Text', text: /add-x/ })).toBeDefined()

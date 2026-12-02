@@ -18,7 +18,7 @@ docs:
   legacyFeatureFile: README.md
   specFilePattern: "<type>-<module>-<feature>-<YYYYMMDD>.md"
   defaultType: feat
-  owner: 待确认
+  owner: zhongzhiguo
   lastEditor: AI
 
 naming:
@@ -27,6 +27,7 @@ naming:
     开发者工作台/OpenSpec 变更追踪: openspec-tracking
     开发者工作台/对话记录: conversation-log
     开发者工作台/分支状态: branch-status
+    开发者工作台/改动审阅: change-review
   # 功能名 → feature slug（功能不得复用模块名）
   featureSlugs:
     变更扫描与分段: change-scan
@@ -34,6 +35,7 @@ naming:
     仓库自动发现与轮询: repo-discovery-poll
     会话用量与工具统计: session-stats
     工具调用下钻: tool-drilldown
+    会话改动审阅: session-file-review
 
 structure:
   routing: static

@@ -6,6 +6,7 @@
 
 | 日期 | 变更 | 新增/修改测试 | 结果 |
 |---|---|---|---|
+| 2026-12-02 | `session-file-review` | 新增 `review`(11，新文件：写工具/路径/合并/排序/窗口/numstat/diff)、`review-page`(19，新文件：写入→列表、展开/收起、回退后消失、子代理不切页、回合落列表、隐藏、j/k/浮窗、读法、异常、完整 diff、24–80 列、打开、复制、双语、迁移)；`ui`(+1：`lineWindowOf` 两端与头部偏移)，滚动提示改为「视口最后一行」；改 `other`(5 页签/页脚/24 列)、`register`(5 页签热键、turn 后回会话)、`scan`(2 条 turn 后回变更) | 236 → **267 条全绿**；`tsc` 0 错误 |
 | 2026-12-01 | `multi-theme-v05-v09-v08` | 新增 `theme`(10，新文件：回退/剥框/等宽/高度/色板/ASCII)；`ui`(+3：主题原语、6 格状态列、外框折叠)；`other`(+3：主题页切换/锁定回滚/四入口)；`interaction`/`register`/`stats`/`grouping` 改颜色、页签与详情状态色断言（+1 详情 ready 色） | 219 → **236 条全绿**；`tsc` 0 错误 |
 | 2026-11-18 | `bench-iteration-4-agents-evidence` | 新增 `agents`(6)、`report`(3)、`strings`(3)；`register`(+10：spawn/事件/对账/详情/导出/首屏/双语/横条代理数) | 197 → **219 条全绿**；`tsc` 0 错误 |
 | 2026-11-18 | `bench-iteration-3-closeout-prompt` | 新增 `closeout`(5，新文件：就绪判定)；改 `prompts`(+1：v1 迁移，scope/launch 排序)、`register`(+2：两级存储/损坏降级、--project)、`interaction`(+4：下一步动作、无输入框、窄屏、收尾计数)、`items`(+1：四项汇总) | 183 → **197 条全绿**；`tsc` 0 错误 |
@@ -29,6 +30,7 @@
 
 | 页签 | 测试文档 | 自动化条数 | 主要文件 |
 |---|---|---|---|
+| 改动 | [tests/review](review/README.md) | 30 | `review.test.tsx`(11)、`review-page.test.tsx`(19) |
 | 变更（OpenSpec） | [tests/openspec](openspec/README.md) | 35 | `scan.test.tsx`(14)、`interaction.test.tsx`(其中 12 条)、`filter.test.tsx`(6)、`grouping.test.tsx`(2)、`items.test.tsx`(其中 2 条收尾汇总)、`closeout.test.tsx`(5) |
 | 分支区 | [tests/branch](branch/README.md) | 21 | `diff.test.tsx`(9)、`interaction.test.tsx`(其中 7 条)、`branch.test.tsx`(5) |
 | 会话 | [tests/conversation](conversation/README.md) | 45 | `conversation.test.tsx`(13)、`folding.test.tsx`(13)、`stats.test.tsx`(19) |
@@ -45,7 +47,7 @@
 | 更多 / prompt 收藏 | [tests/other](other/README.md) | 32 | `other.test.tsx`(21)、`register.test.tsx`(其中 6 条命令/两级存储)、`prompts.test.tsx`(7) |
 | 跨页签返回/滚动 | `interaction.test.tsx` | 2 | 返回浮层位置、滚动高度记录 |
 
-合计 **219 条**，按测试文件：`scan` 14 + `filter` 6 + `grouping` 2 + `interaction` 27 + `register` 32 + `conversation` 13 + `folding` 13 + `branch` 5 + `stats` 19 + `diff` 9 + `items` 7 + `ui` 14 + `format` 3 + `prompts` 7 + `other` 21 + `meter` 5 + `failure` 5 + `closeout` 5 + `agents` 6 + `report` 3 + `strings` 3。
+合计 **267 条**，按测试文件：`scan` 14 + `filter` 6 + `grouping` 2 + `interaction` 28 + `register` 32 + `conversation` 13 + `folding` 13 + `branch` 6 + `stats` 19 + `diff` 9 + `items` 7 + `ui` 18 + `format` 3 + `prompts` 7 + `other` 23 + `meter` 5 + `failure` 5 + `closeout` 5 + `agents` 6 + `report` 3 + `strings` 3 + `theme` 10 + `review` 11 + `review-page` 19。
 
 「启动与横条」10 条：页签标题与空态、AbovePrompt 的总数与入口，以及 6 条上下文读数（初始、measure、turn 兜底、不可点、横条颜色、横条丢弃顺序）；另有 4 条 `panel-prompt-add` 命令用例计入「其他」。
 

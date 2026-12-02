@@ -30,17 +30,47 @@ export type AgentWords = {
   excerptTruncated: string
 }
 
+export type ReviewWords = {
+  /** The page's empty state. */
+  empty: string
+  /** The summary line above the collapsed file list. */
+  summary: (count: number, time: string) => string
+  /** The collapsed list's footer. */
+  listFooter: (count: number) => string
+  /** The expanded page's footer: which file of how many, and the switch keys. */
+  expandedFooter: (index: number, total: number) => string
+  /** The two readings of one file. */
+  diff: string
+  full: string
+  open: string
+  copyPath: string
+  binary: string
+  unread: string
+  outside: string
+  emptyNew: string
+  collapse: string
+  copied: string
+  copyFailed: (why: string) => string
+  copyShort: string
+  outsideTag: string
+  reading: string
+  readFailed: (why: string) => string
+  /** The row's source marker: only a subagent's write is marked. */
+  sourceSub: string
+}
+
 export type Strings = {
-  tabs: Record<'conversation' | 'spec' | 'agent' | 'more', { label: string; short: string }>
-  /** `1–4 页签` / `1–4 tabs`. */
+  tabs: Record<'conversation' | 'review' | 'spec' | 'agent' | 'more', { label: string; short: string }>
+  /** `1–5 页签` / `1–5 tabs`. */
   tabKeys: string
-  /** The same, cut to the keys alone: `1–4`. */
+  /** The same, cut to the keys alone: `1–5`. */
   tabKeysShort: string
   /** The empty words for each page. */
-  empty: Record<'conversation' | 'specNoOpenSpec' | 'specNoChanges' | 'agent' | 'more', string>
+  empty: Record<'conversation' | 'review' | 'specNoOpenSpec' | 'specNoChanges' | 'agent' | 'more', string>
   /** The scan states that are not an empty workspace. */
   scan: { stale: string; skipped: (why: string) => string }
   agent: AgentWords
+  review: ReviewWords
   exportReport: { done: (path: string) => string; failed: (why: string) => string; sensitive: string }
   theme: {
     title: string
@@ -56,14 +86,16 @@ export type Strings = {
 const ZH: Strings = {
   tabs: {
     conversation: { label: '会话', short: '会话' },
+    review: { label: '改动', short: '改动' },
     spec: { label: '变更', short: '变更' },
     agent: { label: '代理', short: '代理' },
     more: { label: '更多', short: '更多' },
   },
-  tabKeys: '1–4 页签',
-  tabKeysShort: '1–4',
+  tabKeys: '1–5 页签',
+  tabKeysShort: '1–5',
   empty: {
     conversation: '本会话还没有对话。你提交输入、或 AI 发起提问后，这里会出现一轮记录。',
+    review: '本会话还没有改动文件。',
     specNoOpenSpec: '这个项目没有 openspec/changes。',
     specNoChanges: '还没有读到任何 openspec/changes。',
     agent: '本会话还没有子代理。',
@@ -96,6 +128,28 @@ const ZH: Strings = {
     excerptDenied: '无法读取该代理的对话',
     excerptTruncated: '（已截断）',
   },
+  review: {
+    empty: '本会话还没有改动文件。',
+    summary: (count, time) => `本次会话 ${count} 个文件 · 最近 ${time}`,
+    listFooter: count => `${count} 个文件 · 点行展开 · ↑↓ 滚动`,
+    expandedFooter: (index, total) => `文件 ${index}/${total} · j/k 切换`,
+    diff: '变更',
+    full: '整个文件',
+    open: '打开',
+    copyPath: '复制路径',
+    binary: '二进制文件',
+    unread: '读不到这个文件',
+    outside: '不在仓库内，无法比较',
+    emptyNew: '（新文件，内容为空）',
+    collapse: '收起',
+    copied: '已复制',
+    copyFailed: why => `复制失败：${why}`,
+    copyShort: '复制',
+    outsideTag: '工作区外',
+    reading: '正在读取改动…',
+    readFailed: why => `读取改动失败：${why}`,
+    sourceSub: '子',
+  },
   exportReport: {
     done: path => `报告已写入：${path}`,
     failed: why => `导出失败：${why}`,
@@ -115,14 +169,16 @@ const ZH: Strings = {
 const EN: Strings = {
   tabs: {
     conversation: { label: 'Chat', short: 'Chat' },
+    review: { label: 'Review', short: 'Review' },
     spec: { label: 'Changes', short: 'Changes' },
     agent: { label: 'Agents', short: 'Agents' },
     more: { label: 'More', short: 'More' },
   },
-  tabKeys: '1–4 tabs',
-  tabKeysShort: '1–4',
+  tabKeys: '1–5 tabs',
+  tabKeysShort: '1–5',
   empty: {
     conversation: 'No conversation yet. Submit a prompt or let the model ask a question, and its round appears here.',
+    review: 'No files changed in this session yet.',
     specNoOpenSpec: 'This project has no openspec/changes.',
     specNoChanges: 'No openspec/changes read yet.',
     agent: 'No subagents in this session yet.',
@@ -154,6 +210,28 @@ const EN: Strings = {
     excerpt: 'Transcript',
     excerptDenied: 'This agent’s transcript cannot be read',
     excerptTruncated: '(truncated)',
+  },
+  review: {
+    empty: 'No files changed in this session yet.',
+    summary: (count, time) => `${count} files changed this session · latest ${time}`,
+    listFooter: count => `${count} files · click a row to expand · ↑↓ scroll`,
+    expandedFooter: (index, total) => `File ${index}/${total} · j/k to switch`,
+    diff: 'Diff',
+    full: 'Whole file',
+    open: 'Open',
+    copyPath: 'Copy path',
+    binary: 'Binary file',
+    unread: 'This file cannot be read',
+    outside: 'Outside the repo; no comparison',
+    emptyNew: '(New file, empty)',
+    collapse: 'Collapse',
+    copied: 'Copied',
+    copyFailed: why => `Copy failed: ${why}`,
+    copyShort: 'Copy',
+    outsideTag: 'Outside',
+    reading: 'Reading changes…',
+    readFailed: why => `Reading changes failed: ${why}`,
+    sourceSub: 'S',
   },
   exportReport: {
     done: path => `Report written to ${path}`,

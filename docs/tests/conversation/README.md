@@ -85,10 +85,10 @@ claude plugin test . 2>&1 | grep -A20 folding        # 只看折叠
 | the same tool and error three times reads as looping, a different error breaks it | 同一工具 + 同一错误 3 次为真；不同错误打断 |
 | failures are counted, grouped by tool, and drilled to the call | 统计轨道 `失败 3 次` → 工具行 → 失败调用 → 调用详情（`结果 失败` + 参数） |
 | the same command three times is marked as going in circles | 会话行尾出现 `可能在打转`，不改变状态标签 |
-| the four tabs carry the four hotkeys, and no old tab survives | 四页签与 `1–4` 热键；没有 MCP / 提示音顶层页签；代理页空态 |
+| the five tabs carry the five hotkeys, and no old tab survives | 五页签与 `1–5` 热键；没有 MCP / 提示音顶层页签；代理页空态 |
 | an MCP call is kept under the server that served it | MCP 三层下钻与逐层返回 |
 | a built-in tool is not kept as an MCP call | 内置工具不进 MCP 列表，入口页给空态 |
-| an old five-tab page migrates onto the four tabs | 旧 `tab` 值迁移：`openspec→spec`、`mcp→conversation+path`、`sounds/other→more` |
+| an old five-tab page still lands on a valid tab | 旧 `tab` 值迁移：`openspec→spec`、`mcp→conversation+path`、`sounds/other→more`；`review` 原样保留 |
 
 ### 折叠（`hooks/folding.test.tsx`）
 

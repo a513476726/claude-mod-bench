@@ -63,7 +63,7 @@
   完成  12/12   8d  bench         panel-layout-system
   无单    —     5d  bench         notes-on-conversation-export
 ────────────────────────────────────────────────────────────────────
-14/14 项 · 点行看详情                        1–4 页签 · 点状态筛选
+14/14 项 · 点行看详情                        1–5 页签 · 点状态筛选
 分支  * 根目录        main                                +3  预览
       | old_sales     develop_20_20261021084
       | sales-platform develop_20_20261012001             +1  预览

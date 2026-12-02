@@ -2,7 +2,9 @@
 
 对应功能文档：[features/README](../../features/README.md)、[UI 规范](../../UI-SPEC.md)
 
-共同文件：`hooks/ui.test.tsx`（17 条）、`hooks/theme.test.tsx`（10 条：主题解析与回退）、`hooks/items.test.tsx`（其中 4 条预算辅助）、`hooks/format.test.tsx`（3 条：K/M 与 CTX 格式化）
+共同文件：`hooks/ui.test.tsx`（18 条）、`hooks/theme.test.tsx`（10 条：主题解析与回退）、`hooks/items.test.tsx`（其中 4 条预算辅助）、`hooks/format.test.tsx`（3 条：K/M 与 CTX 格式化）
+
+第 5 个页签「改动」的构件测试（行、窗口滚动、窄屏、空态、复制）见 [tests/review](../review/README.md)。
 
 ## 怎么跑
 
@@ -30,7 +32,8 @@ claude plugin test .   # 全部
 | width counts emoji and CJK as two cells, and selectors as none | 显示宽度按 UAX #11 计算：中文/emoji 2 格，选择符 0 格 |
 | a stored value stops at its cap and says why | 超长值按上限截断，截断标记计入上限，不只留裸 `…` |
 | a list window leaves a row for the notice, and never slices negative | 列表窗口为「还有 N」提示留一行，任何尺寸下都不切出负数 |
-| the position hint compacts to the width and clamps N | 滚动提示在窄屏缩为 `N/M`，N 不超过总行数 |
+| the position hint compacts to the width and reaches M/M at the bottom | 滚动提示按宽度收缩；N 是视口最后一行，滚到底部为 `M/M` |
+| a line window clamps at both ends and counts a header above the block | `lineWindowOf` 在顶部/底部夹紧；负偏移（头部在上方）让可见行数变少 |
 | wrapKeep keeps every character and the leading whitespace | 200 字无空格行、4 空格缩进与标题续行都不丢字符 |
 | a token count takes the unit its size earns, floored | `kmOf`：`850` / `999` / `1K` / `999K` / `1.0M` / `25.2M`，全部向下取整 |
 | the context percentage floors, and colours at 70 and 90 | `ctxOf`：62% / 69% 灰，70% warning，90% error，103% 照写 |
@@ -57,4 +60,4 @@ claude plugin test .   # 全部
 
 - **真实终端渲染**：测试只能检查自绘文本宽度与引擎绘制树，最终字形与颜色仍要人眼复核（`/panel` 在 24/40/56/80/110 列、深浅两套主题逐页看）。
 - **选中行底色**：主题提供了 `bgSelected`，但当前实现只用选中标记 + bold，未铺整行底色。
-- **V08 未选中页签**：为保住 `1–4` 热键，未选中页签由引擎画成 `[ 标签 ]`；下划线只落在当前页签。
+- **V08 未选中页签**：为保住 `1–5` 热键，未选中页签由引擎画成 `[ 标签 ]`；下划线只落在当前页签。

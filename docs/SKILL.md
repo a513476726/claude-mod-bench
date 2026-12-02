@@ -136,7 +136,7 @@ OpenSpec 侧的入口检查与验证要求见 `openspec/config.yaml` 的 `operat
 ## 4. 交互规范（UI 设计师 checklist）
 
 1. 面板打开后键盘可达：有 `autoFocus` 或明确的 `ctrl+x tab` 路径，且写进说明
-2. 任意 tab 可用 `1-4` 切换；切到同一 tab 不重置选中位置
+2. 任意 tab 可用 `1-5` 切换；切到同一 tab 不重置选中位置
 3. 详情态必须有可聚焦的返回按钮（如 `← 返回`，`hotkey="b"`），不依赖 Esc；内容滚动后仍在视口右上角、可点击
 4. 切换状态筛选时把选中索引归零；仓库/时间筛选值在切页签、进详情后保留
 5. 每个可见行都能被键盘选中：可见行数 = 可 Tab 数
@@ -169,7 +169,7 @@ OpenSpec 侧的入口检查与验证要求见 `openspec/config.yaml` 的 `operat
   进行  13/16   6d  old_sales     fix-signmanager-full-down-payment
   待办   9/10   2d  bench         add-mcp-call-drilldown
 ──────────────────────────────────────────────────────────────────
-14/14 项 · 点行看详情                        1–4 页签 · 点状态筛选
+14/14 项 · 点行看详情                        1–5 页签 · 点状态筛选
 分支  * 根目录        main                                +3  预览
       | old_sales     develop_20_20261021084
 ```

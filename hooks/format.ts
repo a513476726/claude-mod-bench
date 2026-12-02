@@ -421,3 +421,36 @@ export function fold(lines: string[], budget: number, columns: number): { shown:
 
   return { shown: lines.slice(0, shown), rows, total: lines.length }
 }
+
+/** The lines a viewport shows, and the total it is part of. */
+export type LineWindow = {
+  /** First line in view, 1-based, clamped to the total. */
+  first: number
+  /** Last line in view, 1-based; at the bottom this is the total. */
+  last: number
+  total: number
+  /** The viewport has reached the last line. */
+  isEnd: boolean
+}
+
+/**
+ * The lines a scroll offset shows. A negative offset is a block that starts
+ * below the viewport's top (a header above it); its visible part is shortened
+ * at the top, not shifted. The reading page's hint uses `last`, so scrolling to
+ * the bottom always says `M/M`.
+ */
+export function lineWindowOf(offset: number, bodyRows: number, total: number): LineWindow {
+  const all = Math.max(0, total)
+
+  if (all === 0) {
+    const one = Math.max(1, offset + 1)
+
+    return { first: one, last: one, total: 0, isEnd: false }
+  }
+
+  const rows = Math.max(1, bodyRows)
+  const first = Math.min(Math.max(1, offset + 1), all)
+  const last = Math.min(Math.max(1, offset + rows), all)
+
+  return { first, last, total: all, isEnd: last >= all }
+}
