@@ -95,21 +95,47 @@ export function promptTailOf(
   return { scopeText, countText, launchText, askText, showCopy, tailCells, room: Math.max(1, columns - SP.inline - tailCells) }
 }
 
-export function tabTextOf(theme: ResolvedTheme, columns: number, label: string, short: string, hint: string): string {
-  return columns < 48 ? short : tabLabelOf(theme, label, hint)
+/** The form a tab draws in below the theme's own label: one character under 40
+ * columns, where English short names would overflow a 24-column row, the short
+ * name above it. */
+export function tabLabelAt(columns: number, label: string, short: string, tiny: string): string {
+  return columns < 40 ? tiny : short
 }
 
-export function tabRowCellsOf(columns: number, count: number, theme?: ResolvedTheme): number {
-  const resolved = theme ?? resolveTheme('lazygit-focus', 'dark', columns)
-  const labels = TABS.reduce((sum, one) => sum + cellsOf(tabTextOf(resolved, columns, one.label, one.short, one.hint)), 0)
+export function tabTextOf(theme: ResolvedTheme, columns: number, label: string, short: string, tiny: string, hint: string): string {
+  return columns < 48 ? tabLabelAt(columns, label, short, tiny) : tabLabelOf(theme, label, hint)
+}
 
-  return (
-    2 +
-    labels +
-    (columns >= 48 ? TABS.length - 1 : 0) +
-    (columns >= 64 ? 4 * (TABS.length - 1) : 0) +
-    (columns >= 40 ? cellsOf(`${count} 项`) + 1 : 0)
+/** What the tab row costs in cells at this width, as it is actually drawn: below
+ * 64 every tab wears the theme's own label; at 64 and up the unselected ones wear
+ * the engine's brackets and the selected one does not. The words are the ones the
+ * page draws, so English is measured in English. */
+export function tabBarCellsOf(columns: number, words = stringsOf('zh'), theme?: ResolvedTheme): number {
+  const resolved = theme ?? resolveTheme('lazygit-focus', 'dark', columns)
+  const n = TABS.length
+  const labels = columns >= 64
+    ? TABS.reduce((sum, one) => sum + cellsOf(words.tabs[one.id].label), 0)
+    : TABS.reduce(
+        (sum, one) =>
+          sum +
+          (columns < 48
+            ? cellsOf(tabLabelAt(columns, words.tabs[one.id].label, words.tabs[one.id].short, words.tabs[one.id].tiny))
+            : cellsOf(tabLabelOf(resolved, words.tabs[one.id].label, one.hint))),
+        0,
+      )
+  // The selected tab leaves the engine's bracket form: the widest theme label is
+  // what the row must still hold in its place.
+  const selected = TABS.reduce(
+    (max, one) => Math.max(max, cellsOf(tabLabelOf(resolved, words.tabs[one.id].label, one.hint)) - cellsOf(words.tabs[one.id].label)),
+    0,
   )
+
+  return 2 + labels + (columns >= 48 ? n - 1 : 0) + (columns >= 64 ? 4 * (n - 1) + selected : 0)
+}
+
+/** The tab row plus the count when it fits: `showTabCount` reads this one. */
+export function tabRowCellsOf(columns: number, count: number, words = stringsOf('zh'), theme?: ResolvedTheme): number {
+  return tabBarCellsOf(columns, words, theme) + (columns >= 40 ? cellsOf(`${count} 项`) + 1 : 0)
 }
 
 export const TABS = [
@@ -490,15 +516,16 @@ export async function drawPane(
   const tabCount = state.tab === 'review' ? data.review.files.length : items.length
   // A three-digit count beside five tabs is the one thing that can still push a
   // 48-column row past the page; the count steps aside rather than overflow.
-  const showTabCount = columns >= 40 && tabRowCellsOf(columns, tabCount) <= columns
+  const showTabCount = columns >= 40 && tabRowCellsOf(columns, tabCount, words, theme) <= inner
   const tabBar = (
     <Box flexDirection="row">
       <Text> </Text>
       {TABS.flatMap((one, at) => {
         const isOn = state.tab === one.id
         const plainLabel = columns < 40 ? words.tabs[one.id].short : words.tabs[one.id].label
-        const label = tabTextOf(theme, columns, words.tabs[one.id].label, words.tabs[one.id].short, one.hint)
-        const pick = () => actions.navigateTab({ ...state, tab: one.id, index: 0, isDetail: false, fullSection: null, path: [] })
+        const label = tabTextOf(theme, columns, words.tabs[one.id].label, words.tabs[one.id].short, words.tabs[one.id].tiny, one.hint)
+        // Choosing the tab already open keeps the ring where it was; another tab starts at its first row.
+        const pick = () => actions.navigateTab({ ...state, tab: one.id, index: isOn ? state.index : 0, isDetail: false, fullSection: null, path: [] })
 
         // The engine draws a hotkey only on its own Button, and only as `[ label ]`.
         // Wide panes keep the 1–5 keys that way; a selected tab, and every tab in

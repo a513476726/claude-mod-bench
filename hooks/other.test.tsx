@@ -3,7 +3,8 @@ import type { On } from 'claude-code'
 import type { Engine } from 'claude-code/testing'
 
 import { cellsOf } from './format'
-import { promptTailOf, tabRowCellsOf } from './panes'
+import { promptTailOf, tabBarCellsOf, tabRowCellsOf, tabTextOf } from './panes'
+import { stringsOf } from './strings'
 import { resolveTheme } from './theme'
 
 const PANE = {
@@ -463,7 +464,7 @@ test('the editor row shows the current choice, and a choice is written to config
   await ui.unmount()
 })
 
-test('five tabs still fit a 24-column row', async ($, on) => {  quiet(on)
+test('five tabs fit every supported width in both languages', async ($, on) => {  quiet(on)
   await $.session.start({ cwd: '/nowhere', surface: 'terminal', isInteractive: true })
 
   const ui = await mountOf($, 24)
@@ -472,12 +473,33 @@ test('five tabs still fit a 24-column row', async ($, on) => {  quiet(on)
   )
   expect(tabs).toHaveLength(5)
 
-  // The same rule the renderer uses: labels, chrome, gaps and the count.
-  for (const columns of [24, 40, 48, 56, 64, 80]) {
-    expect(tabRowCellsOf(columns, 1)).toBeLessThanOrEqual(columns)
+  // The same rule the renderer uses: the row must fit the page's inner width, in
+  // the language actually drawn and under every theme.
+  for (const theme of ['lazygit-focus', 'gruvbox-warm', 'charm-crush'] as const) {
+    for (const lang of ['zh', 'en'] as const) {
+      for (const columns of [24, 32, 40, 48, 56, 64, 80]) {
+        const resolved = resolveTheme(theme, 'dark', columns)
+        expect(tabBarCellsOf(columns, stringsOf(lang), resolved)).toBeLessThanOrEqual(resolved.innerCols)
+      }
+    }
   }
 
+  // The count is the page's own call and shows only where it still fits: a full
+  // three-digit count beside the tabs has to sit inside the row at 80 columns.
+  const wide = resolveTheme('lazygit-focus', 'dark', 80)
+  expect(tabRowCellsOf(80, 149, stringsOf('en'), wide)).toBeLessThanOrEqual(wide.innerCols)
+
   await ui.unmount()
+})
+
+test('a tab draws one character under 40, the short name to 47, the theme label from 48', () => {
+  const resolved = resolveTheme('lazygit-focus', 'dark', 24)
+
+  expect(tabTextOf(resolved, 24, '会话', '会话', '会', '1')).toBe('会')
+  expect(tabTextOf(resolved, 32, 'Chat', 'Chat', 'C', '1')).toBe('C')
+  expect(tabTextOf(resolved, 40, '会话', '会话', '会', '1')).toBe('会话')
+  expect(tabTextOf(resolved, 47, 'Review', 'Review', 'R', '2')).toBe('Review')
+  expect(tabTextOf(resolved, 48, '会话', '会话', '会', '1')).toBe('[1]会话')
 })
 
 test('a prompt row, confirmed or not, never crosses the width', () => {

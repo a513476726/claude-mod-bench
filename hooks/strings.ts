@@ -60,7 +60,9 @@ export type ReviewWords = {
 }
 
 export type Strings = {
-  tabs: Record<'conversation' | 'review' | 'spec' | 'agent' | 'more', { label: string; short: string }>
+  /** `short` is the 40–47 column form; `tiny` is the one character a <40 column
+   * row keeps so English short names never overflow. */
+  tabs: Record<'conversation' | 'review' | 'spec' | 'agent' | 'more', { label: string; short: string; tiny: string }>
   /** `1–5 页签` / `1–5 tabs`. */
   tabKeys: string
   /** The same, cut to the keys alone: `1–5`. */
@@ -85,11 +87,11 @@ export type Strings = {
 
 const ZH: Strings = {
   tabs: {
-    conversation: { label: '会话', short: '会话' },
-    review: { label: '改动', short: '改动' },
-    spec: { label: '变更', short: '变更' },
-    agent: { label: '代理', short: '代理' },
-    more: { label: '更多', short: '更多' },
+    conversation: { label: '会话', short: '会话', tiny: '会' },
+    review: { label: '改动', short: '改动', tiny: '改' },
+    spec: { label: '变更', short: '变更', tiny: '变' },
+    agent: { label: '代理', short: '代理', tiny: '代' },
+    more: { label: '更多', short: '更多', tiny: '多' },
   },
   tabKeys: '1–5 页签',
   tabKeysShort: '1–5',
@@ -168,11 +170,11 @@ const ZH: Strings = {
 
 const EN: Strings = {
   tabs: {
-    conversation: { label: 'Chat', short: 'Chat' },
-    review: { label: 'Review', short: 'Review' },
-    spec: { label: 'Changes', short: 'Changes' },
-    agent: { label: 'Agents', short: 'Agents' },
-    more: { label: 'More', short: 'More' },
+    conversation: { label: 'Chat', short: 'Chat', tiny: 'C' },
+    review: { label: 'Review', short: 'Review', tiny: 'R' },
+    spec: { label: 'Changes', short: 'Changes', tiny: 'C' },
+    agent: { label: 'Agents', short: 'Agents', tiny: 'A' },
+    more: { label: 'More', short: 'More', tiny: 'M' },
   },
   tabKeys: '1–5 tabs',
   tabKeysShort: '1–5',
