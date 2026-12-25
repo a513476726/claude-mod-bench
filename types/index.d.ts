@@ -191,12 +191,19 @@ export type Breakdown = {
 /** What the pane reads for the breakdown page: the reading, or why there is none. */
 export type BreakdownStore = Breakdown & { isLoaded: boolean; error?: string }
 
-/** Which alerts sound, and how. */
+/** The three events that carry a sound of their own. */
+export type SoundEvent = 'decision' | 'done' | 'error'
+
+/** A switch on the sounds page: the master switch, or one event's switch. */
+export type SoundSwitchKey = 'isOn' | SoundEvent
+
+/** Which alerts sound, and which clip each event plays (an id from the sound catalogue). */
 export type SoundSettings = {
   isOn: boolean
   decision: boolean
   done: boolean
   error: boolean
+  picks: Record<SoundEvent, string>
 }
 
 /** One saved prompt: its whole text, how often it was copied and launched, and when it was added. */
@@ -419,6 +426,8 @@ declare module 'claude-code' {
         isBranchOpen?: boolean
         /** The prompt whose delete waits for a second press; null when none. */
         pendingDelete?: string | null
+        /** The event whose sound picker `▾ 选择` is open on the sounds page; null when none. */
+        soundOpen?: SoundEvent | null
         /** What the footer says instead of its own line, and which write put it there. */
         flash?: { text: string; token: number } | null
       }>

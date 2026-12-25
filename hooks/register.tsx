@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, PluginOptions, Register, RenderSurface } from 'claude-code'
 
-import type { AgentRow, Branch, Call, FileEdit, Meter, ReviewStore, ScanState, SoundSettings, SpecChange, SurfaceChoice, ThemeAtomState, ThemeId, Turn } from '../types'
+import type { AgentRow, Branch, Call, FileEdit, Meter, ReviewStore, ScanState, SoundEvent, SoundSettings, SoundSwitchKey, SpecChange, SurfaceChoice, ThemeAtomState, ThemeId, Turn } from '../types'
 import { closeAgent, reconcileAgents, tallyAgentTool, upsertAgent } from './agents'
 import {
   NOISE_PROMPT,
@@ -33,6 +33,7 @@ import {
 import { absolutePathOf, editPathOf, isWriteTool, latestSince, mergeEdit, reviewRowsOf, type ReviewInput } from './review'
 import { branchesOf, discoverOf, rememberStartCwd, scan, type Repo, type ScanOutcome } from './scan'
 import { reportOf } from './report'
+import { SOUND_CATALOG, freshSounds } from './sounds'
 import { langOf, stringsOf } from './strings'
 import { DEFAULT_THEME_ID, THEME_REGISTRY, resolveTheme } from './theme'
 
@@ -65,9 +66,10 @@ const view = atom(
     filter: NO_FILTER,
     isBranchOpen: false,
     pendingDelete: null,
+    soundOpen: null,
     flash: null,
   } as PaneState,
-  { shape: 'view-8' },
+  { shape: 'view-9' },
 )
 
 const changes = atom({ plugin: 'bench', key: 'changes' } as const, [] as SpecChange[], { shape: 'changes-1' })
@@ -82,8 +84,8 @@ const turns = atom({ plugin: 'bench', key: 'decisions' } as const, [] as Turn[],
 const calls = atom({ plugin: 'bench', key: 'calls' } as const, [] as Call[], { shape: 'calls-1' })
 const sounds = atom(
   { plugin: 'bench', key: 'sounds' } as const,
-  { isOn: true, decision: true, done: true, error: true } as SoundSettings,
-  { shape: 'sounds-2' },
+  freshSounds() as SoundSettings,
+  { shape: 'sounds-3' },
 )
 const branches = atom({ plugin: 'bench', key: 'branches' } as const, [] as Branch[], { shape: 'branches-1' })
 /** The live context window's fill: the engine's own measurement, pushed after a
@@ -468,11 +470,11 @@ async function stepReview($: EngineInterface, delta: number): Promise<void> {
  * in the pane is what the next event hears. A sound that cannot play never fails
  * the event that asked for it.
  */
-async function notify($: EngineInterface, which: keyof Omit<SoundSettings, 'isOn'>): Promise<void> {
+async function notify($: EngineInterface, which: SoundEvent, preview: boolean = false): Promise<void> {
   // The read and the clip are both inside the catch: a sound is a courtesy, and an
   // event that rang no bell still happened.
   try {
-    await play($, await read($, sounds), which)
+    await play($, await read($, sounds), which, preview)
   } catch (thrown) {
     $.ui.log(`bench: 提示音 ${which} 未能播放 — ${String(thrown instanceof Error ? thrown.message : thrown)}`)
   }
@@ -1472,15 +1474,30 @@ export const register: Register = (on, options) => {
             await refreshReview($)
           }
 
-          await navigate($, { view: { ...next, pendingDelete: null }, diff: null, file: null })
+          await navigate($, { view: { ...next, pendingDelete: null, soundOpen: null }, diff: null, file: null })
         },
-        toggleSound: async (key: keyof SoundSettings) => {
+        toggleSound: async (key: SoundSwitchKey) => {
           await update($, sounds, prev => ({ ...prev, [key]: !prev[key] }))
         },
         // A preview plays now, whatever the row says; the master switch still gates
-        // it, and its own row previews the done clip, which is the one to hear.
-        previewSound: async (key: keyof SoundSettings) => {
-          await notify($, key === 'isOn' ? 'done' : key)
+        // it, and the master row previews the done clip, which is the one to hear.
+        previewSound: async (key: SoundSwitchKey) => {
+          await notify($, key === 'isOn' ? 'done' : key, true)
+        },
+        // One picker open at a time: opening a second closes the first.
+        toggleSoundPicker: async (event: SoundEvent | null) => {
+          await update($, view, prev => ({ ...(prev as PaneState), soundOpen: event }))
+        },
+        // Pick a clip for an event: store it, then hear it at once. Choosing the
+        // same clip again still replays it, so a preview is one click away.
+        chooseSound: async (event: SoundEvent, id: string) => {
+          if (!SOUND_CATALOG.some(one => one.id === id)) {
+            return
+          }
+
+          await update($, sounds, prev => ({ ...prev, picks: { ...prev.picks, [event]: id } }))
+          await update($, view, prev => ({ ...(prev as PaneState), soundOpen: null }))
+          await notify($, event, true)
         },
         closeFile: () => navigate($, { file: null }),
         closeDiff: () => navigate($, { diff: null }),

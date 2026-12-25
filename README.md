@@ -96,10 +96,12 @@ hooks/scan.ts                openspec 与分支的读取
 hooks/files.ts               文件查看、编辑器、diff、改动页读取
 hooks/review.ts              改动页的纯逻辑：合并、排序、窗口、裁剪、高度预算
 hooks/format.ts              宽度感知的文本排版
+hooks/sounds.ts              提示音目录（24 个 / 6 类）与默认值
 hooks/*.test.tsx             测试
 scripts/install.sh           本机安装 / 修复（prod 走 git 分支，dev 走本机目录）
 types/index.d.ts             状态契约
-sounds/                      提示音
+sounds/                      24 个缓存提示音 WAV（scripts/gen_sounds.py 生成）
+scripts/gen_sounds.py        离线合成 24 个提示音（Python 标准库）
 docs/                        开发规范
 docs/features/               功能文档：每页签一篇 + 按时间索引
 docs/tests/                  测试文档：每页签一篇 + 按时间索引

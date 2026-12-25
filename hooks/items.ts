@@ -1,4 +1,4 @@
-import type { AgentRow, AgentStatus, Call, SoundSettings, SpecChange, ToolNote, Turn } from '../types'
+import type { AgentRow, AgentStatus, Call, SoundSettings, SoundSwitchKey, SpecChange, ToolNote, Turn } from '../types'
 import { sortAgents } from './agents'
 import { ageColOf, agoOf, cellsOf, endClip, kmOf, padCells, spanOf, timeOf, whenOf } from './format'
 import { isTroubled, statsOf } from './conversation'
@@ -68,7 +68,7 @@ export type Item = {
   /** A short caution at the row's end (`可能在打转`), never a status word. */
   hint?: string
   /** The switch a row flips, where it is one: the page reads it instead of the id. */
-  sound?: keyof SoundSettings
+  sound?: SoundSwitchKey
 }
 
 /** What `itemsOf` reads the store through: the values, not the engine. */
@@ -691,7 +691,7 @@ export function agentItemsOf(
 }
 
 /** The alert switches, in the order the sounds page draws them: the one table both
- * the rows and the page read, so no switch is named twice in two words. */export const SOUNDS: { key: keyof SoundSettings; label: string }[] = [
+ * the rows and the page read, so no switch is named twice in two words. */export const SOUNDS: { key: SoundSwitchKey; label: string }[] = [
   { key: 'isOn', label: '总开关' },
   { key: 'decision', label: '需要决策' },
   { key: 'done', label: '任务完成' },

@@ -63,6 +63,7 @@ hooks/files.ts               文件读取、外部编辑器、diff 读取
 hooks/agents.ts              子代理花名册
 hooks/failure.ts             失败归因与「可能在打转」
 hooks/prompts.ts             prompt 收藏纯逻辑与文件格式
+hooks/sounds.ts              提示音目录（6 类 × 4）、默认选择、分组与资产路径
 hooks/meter.ts               成本/额度/上下文构成
 hooks/report.ts              Markdown 会话报告
 hooks/format.ts              宽度感知排版、K/M、时间
@@ -70,7 +71,8 @@ hooks/strings.ts             中英文案
 hooks/ui.tsx                 共用构件（主题色映射、规则线、列、页脚、状态词表）
 hooks/theme.ts               三套主题注册表、解析与回退、有效列宽与高度预算
 types/index.d.ts             插件状态契约
-sounds/                      decision.wav / done.wav / error.wav
+sounds/                      24 个缓存 WAV（<音效id>.wav，由 scripts/gen_sounds.py 生成）
+scripts/gen_sounds.py        确定性离线合成 24 个提示音（stdlib）
 docs/UI-SPEC.md              当前多主题界面实现契约（引擎约束 + 三主题 + 允许偏差）
 ```
 
@@ -108,8 +110,8 @@ docs/UI-SPEC.md              当前多主题界面实现契约（引擎约束 + 
 ### 2.4 状态与持久化
 
 - 面板状态用 `atom({ plugin: 'bench', key, shape })`。`shape` 标签是版本：字段变化时必须递增，旧值会被拒绝并迁移。
-- 当前主要 atom：`view`（导航状态）、`changes`、`scanState`、`decisions`（轮次）、`calls`、`sounds`、`branches`、`ctx`、`meter`、`breakdown`、`editor`、`theme`、`agents`、`lang`、`agentMessages`、`prompts`、`diff`、`file`、`scrollInfo`。
-- `view` 是唯一的导航状态：`{ tab, index, isDetail, fullSection, path, filter, isBranchOpen, pendingDelete, flash }`。
+- 当前主要 atom：`view`（导航状态，shape `view-9`）、`changes`、`scanState`、`decisions`（轮次）、`calls`、`sounds`（shape `sounds-3`）、`branches`、`ctx`、`meter`、`breakdown`、`editor`、`theme`、`agents`、`lang`、`agentMessages`、`prompts`、`diff`、`file`、`scrollInfo`。
+- `view` 是唯一的导航状态：`{ tab, index, isDetail, fullSection, path, filter, isBranchOpen, pendingDelete, soundOpen, flash }`。
 
 ### 2.5 网络与副作用边界
 
@@ -447,8 +449,12 @@ docs/UI-SPEC.md              当前多主题界面实现契约（引擎约束 + 
 四行开关：`总开关 / 需要决策 / 任务完成 / 任务异常`。
 
 - 点整行切换开关，立即生效。
-- 行尾 `▶ 试听` 当场播放；不受该项开关限制，但总开关关着时不出声；总开关行试听播完成音。
-- 文件：`sounds/decision.wav`、`sounds/done.wav`、`sounds/error.wav`。
+- 事件行（后三行）行尾有 `▾ <当前音效名>`（<56 列只显示 `▾`）与 `▶ 试听`；总开关行只有 `▶ 试听`。
+- 点 `▾` 在该行下方就地展开音效列表（6 类 × 4 = 24 个，按 `SOUND_FAMILIES` 顺序分组，当前项 accent + `>`）；同一时刻最多开一个，再点 `▾` 或离开页面收起。
+- 点列表中的一项：写入 `sounds.picks[event]`、收起列表、当场试听（不受该事件自身开关限制，总开关仍门控）。
+- `▶ 试听` 当场播放该行当前选中的音效；不受该项开关限制，但总开关关着时不出声；总开关行试听播「任务完成」当前选中的音效。
+- 默认：决策 `chime-bright`（清脆叮）、完成 `bell-classic`（经典铃音）、异常 `retro-gameover`（游戏结束）；未知 id 回退默认。
+- 文件：`sounds/<音效id>.wav`，共 24 个，随插件目录提供；目录与默认值在 `hooks/sounds.ts`（`SOUND_CATALOG` / `SOUND_FAMILIES` / `DEFAULT_PICKS`）。
 - 触发：`AskUserQuestion` → 决策；一轮正常结束 → 完成；报错/中断/拒绝 → 异常。
 
 #### 编辑器
@@ -530,7 +536,7 @@ docs/UI-SPEC.md              当前多主题界面实现契约（引擎约束 + 
 | `ContextFill` | tokens?, window | `session.measure` / usage |
 | `Breakdown` | rows[{label,tokens,percent}], total, model? | usage breakdown summary |
 | `Prompt` | id, text, copies, launches, scope, createdAt | prompt 文件 |
-| `SoundSettings` | isOn, decision, done, error | atom |
+| `SoundSettings` | isOn, decision, done, error, picks[{decision, done, error} → 音效 id] | atom |
 | editor | current, options, error? | 插件 config + 枚举 |
 | `diff` / `file` | 仓库、文件组、全文、截断/二进制/不可读标记 | git diff / 文件读取 |
 

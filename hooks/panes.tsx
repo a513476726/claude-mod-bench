@@ -1,6 +1,6 @@
 import type { EngineInterface, PluginOptions, RenderElement, RenderSurface, UiPressArgument } from 'claude-code'
 
-import type { AgentRow, Branch, Meter, ResolvedTheme, ReviewFile, ReviewStore, ScanState, SoundSettings, SpecChange, SurfaceChoice, ThemeAtomState } from '../types'
+import type { AgentRow, Branch, Meter, ResolvedTheme, ReviewFile, ReviewStore, ScanState, SoundEvent, SoundSettings, SoundSwitchKey, SpecChange, SurfaceChoice, ThemeAtomState } from '../types'
 import { statsOf } from './conversation'
 import { closeoutOf } from './closeout'
 import { type DiffGroup, type DiffShown, type FileShown } from './files'
@@ -32,6 +32,7 @@ import {
 } from './items'
 import type { Group } from './scan'
 import { firstLineOf, type Prompt } from './prompts'
+import { SOUND_EVENTS, assetOf, familyNameOf, pickOf, soundNameOf, soundsByFamily } from './sounds'
 import { stringsOf, type Lang } from './strings'
 import {
   SP,
@@ -288,6 +289,8 @@ export type PaneState = {
   isBranchOpen?: boolean
   /** The prompt whose delete waits for a second press; null when none. */
   pendingDelete?: string | null
+  /** The event whose sound picker is open on the sounds page; null when none. */
+  soundOpen?: SoundEvent | null
   /** What the footer is saying instead of its own line, and which write put it there. */
   flash?: { text: string; token: number } | null
 }
@@ -390,9 +393,13 @@ export type PaneActions = {
   navigate: (next: PaneState) => Promise<void>
   /** A tab change: the view moves, and any diff or file page closes with it. */
   navigateTab: (next: PaneState) => Promise<void>
-  toggleSound: (key: keyof SoundSettings) => Promise<void>
+  toggleSound: (key: SoundSwitchKey) => Promise<void>
   /** Play one sound now, whatever its own switch says (the master switch still gates). */
-  previewSound: (key: keyof SoundSettings) => Promise<void>
+  previewSound: (key: SoundSwitchKey) => Promise<void>
+  /** Open or close the sound picker for one event (`null` closes it). */
+  toggleSoundPicker: (event: SoundEvent | null) => Promise<void>
+  /** Pick the clip an event plays; it is stored and previewed at once. */
+  chooseSound: (event: SoundEvent, id: string) => Promise<void>
   closeFile: () => Promise<void>
   closeDiff: () => Promise<void>
   /** Expand one file on the 改动 page; the same file collapses. */
@@ -854,7 +861,7 @@ export async function drawPane(
       }
 
       if (item.id === 'more-sounds') {
-        return actions.navigate({ ...state, path: ['sounds'], index: 0, isDetail: false })
+        return actions.navigate({ ...state, path: ['sounds'], index: 0, isDetail: false, soundOpen: null })
       }
 
       if (item.id === 'more-theme') {
@@ -1109,12 +1116,13 @@ export async function drawPane(
     )
   }
 
-  /** One sound switch: the text row toggles, the corner button previews. */
+  /** One sound switch: the text row toggles, the corner buttons pick and preview. */
   const soundRow = (item: Item, at: number) => {
     const selected = at === index
     const previewCol = columns >= 40 ? 8 : 2
-    const rowCols = soundColsOf(columns - previewCol - SP.group)
-    const widths = widthsOf(rowCols, inner - previewCol - SP.group - SP.inline)
+    const pickCol = item.sound === 'isOn' ? 0 : columns >= 56 ? 14 : 4
+    const rowCols = soundColsOf(columns - previewCol - pickCol - SP.group)
+    const widths = widthsOf(rowCols, inner - previewCol - pickCol - SP.group - SP.inline)
     const name = padCells(endClip(item.name ?? item.line, widths[2] ?? 1), widths[2] ?? 1)
     const tag = padCells(item.tag ?? '关', tagWidth(columns))
     const gap = ' '.repeat(SP.group)
@@ -1123,6 +1131,10 @@ export async function drawPane(
     if (key === undefined) {
       return null
     }
+
+    const isEvent = key !== 'isOn'
+    const pickId = isEvent ? pickOf(stored.sounds, key) : ''
+    const isOpen = isEvent && state.soundOpen === key
 
     return (
       <Box key={`sound-${item.id}`} flexDirection="row">
@@ -1137,6 +1149,21 @@ export async function drawPane(
           </Text>
         </Button>
         <Box flexGrow={1} />
+        {isEvent ? (
+          <>
+            <Button
+              key={`pick-${key}`}
+              label={columns >= 56 ? `▾ ${soundNameOf(pickId, data.lang)}` : '▾'}
+              plain
+              onPress={() => void actions.toggleSoundPicker(isOpen ? null : key)}
+            >
+              <Text color={isOpen ? inkColor(theme, 'accent') : undefined} bold={isOpen}>
+                {columns >= 56 ? `▾ ${soundNameOf(pickId, data.lang)}` : '▾'}
+              </Text>
+            </Button>
+            <Text> </Text>
+          </>
+        ) : null}
         <Button
           key={`preview-${key}`}
           label={columns >= 40 ? '▶ 试听' : '▶'}
@@ -1146,6 +1173,44 @@ export async function drawPane(
           <Text dimColor>{columns >= 40 ? '▶ 试听' : '▶'}</Text>
         </Button>
         <Text> </Text>
+      </Box>
+    )
+  }
+
+  /** The inline drop-down under one event row: the 24 clips by family, the current one marked. */
+  const soundPicker = (event: SoundEvent) => {
+    const current = pickOf(stored.sounds, event)
+
+    return (
+      <Box key={`sound-picker-${event}`} flexDirection="column">
+        {soundsByFamily().map(group => (
+          <Box key={`sound-family-${group.id}`} flexDirection="column">
+            <Text color={inkColor(theme, 'muted')}>{`${' '.repeat(SP.inline * 2)}${familyNameOf(group.id, data.lang)}`}</Text>
+            {group.items.map(one => {
+              const isOn = one.id === current
+              const name = data.lang === 'en' ? one.en : one.zh
+
+              return (
+                <Box key={`sound-opt-${event}-${one.id}`} flexDirection="row">
+                  <Button
+                    key={`sound-opt:${event}:${one.id}`}
+                    label={name}
+                    plain
+                    onPress={() => void actions.chooseSound(event, one.id)}
+                  >
+                    <Text wrap="truncate-end">
+                      <Text>{' '.repeat(SP.inline * 2)}</Text>
+                      <Text color={isOn ? inkColor(theme, 'accent') : inkColor(theme, 'muted')}>
+                        {isOn ? `${theme.glyphs.activeMarker} ` : '  '}
+                      </Text>
+                      <Text bold={isOn} color={isOn ? inkColor(theme, 'accent') : undefined}>{name}</Text>
+                    </Text>
+                  </Button>
+                </Box>
+              )
+            })}
+          </Box>
+        ))}
       </Box>
     )
   }
@@ -1573,19 +1638,33 @@ export async function drawPane(
     })
   }
 
-  /** The four alert switches, reached from the more page. */
+  /** The four alert switches, reached from the more page. Each event row carries a
+   * `▾` picker that opens a family-grouped list of the 24 cached clips in place. */
   const soundsPage = () => {
     const items = soundItemsOf(stored.sounds)
+    const openEvent = state.soundOpen ?? null
+    const hasPicker = openEvent !== null && SOUND_EVENTS.includes(openEvent)
+    const pickerRows = hasPicker ? 6 + 24 : 0
 
     return quietPage('提示音', (
       <Box flexDirection="column">
-        {items.map((item, at) => soundRow(item, at))}
+        {items.map((item, at) => {
+          const row = soundRow(item, at)
+          const isOpen = item.sound === openEvent
+
+          return isOpen ? (
+            <Box key={`sound-block-${item.id}`} flexDirection="column">
+              {row}
+              {soundPicker(openEvent)}
+            </Box>
+          ) : row
+        })}
         <Text color={inkColor(theme, 'frame')}>{themeRuleOf(theme, columns)}</Text>
-        <Text color={inkColor(theme, 'muted')}>{`${' '.repeat(SP.inline)}${items.length} 项 · 点行开关 · 试听`}</Text>
+        <Text color={inkColor(theme, 'muted')}>{`${' '.repeat(SP.inline)}${items.length} 项 · 点行开关 · ▾ 选音效 · 试听`}</Text>
       </Box>
     ), {
-      onBack: () => actions.navigate({ ...state, path: [], index: 0, isDetail: false }),
-      isScrollable: items.length + 2 > rows,
+      onBack: () => actions.navigate({ ...state, path: [], index: 0, isDetail: false, soundOpen: null }),
+      isScrollable: items.length + pickerRows + 3 > rows,
     })
   }
 
@@ -2561,10 +2640,19 @@ export function emptyOf(tab: TabId, words = stringsOf('zh')): string {
   return words.empty.more
 }
 
-/** A clip plays where the store says it may; one that cannot play is one to lose quietly. */
-export async function play($: EngineInterface, sounds: SoundSettings, which: keyof Omit<SoundSettings, 'isOn'>): Promise<void> {
-  if (sounds.isOn && sounds[which]) {
-    await $.audio.play({ asset: `sounds/${which}.wav` }).catch(() => undefined)
+/** A clip plays where the store says it may; one that cannot play is one to lose quietly.
+ * The clip is the event's chosen catalogue id (`sounds/<id>.wav`), falling back to
+ * the event's default when the pick is missing or unknown. */
+export async function play(
+  $: EngineInterface,
+  sounds: SoundSettings,
+  which: SoundEvent,
+  preview: boolean = false,
+): Promise<void> {
+  // A preview ignores the event's own switch (it is a test of the audio chain) but
+  // never the master switch; a real alert needs both.
+  if (sounds.isOn && (preview || sounds[which])) {
+    await $.audio.play({ asset: assetOf(pickOf(sounds, which)) }).catch(() => undefined)
   }
 }
 

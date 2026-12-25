@@ -469,6 +469,52 @@ test('the sounds page holds four switches, a press flips one once, and each prev
   await ui.unmount()
 })
 
+test('each event row opens an inline picker of the 24 clips; picking one stores it and previews it', async ($, on) => {
+  world(on)
+  const played: string[] = []
+  on('audio.play', (_, e) => {
+    played.push(String((e.clip as { asset?: string }).asset ?? ''))
+    return { value: undefined }
+  })
+  await $.session.start({ cwd: '/ws/sales-platform', surface: 'terminal', isInteractive: true })
+
+  const ui = await mountOf($)
+  await ui.press({ key: 'tab-more' })
+  await ui.press({ key: 'more:more-sounds' })
+
+  const label = (one: unknown) => String((one as { props?: { label?: string } } | undefined)?.props?.label ?? '')
+
+  // Every event row carries its picker button; the master switch has none.
+  for (const key of ['pick-decision', 'pick-done', 'pick-error']) {
+    expect(await ui.find({ type: 'Button', key })).toBeDefined()
+  }
+  expect(await ui.find({ type: 'Button', key: 'pick-isOn' })).toBeUndefined()
+  expect(label(await ui.find({ type: 'Button', key: 'pick-done' }))).toContain('经典铃音')
+
+  // Closed until pressed: no option is drawn.
+  expect(await ui.find({ type: 'Button', key: 'sound-opt:done:chime-drop' })).toBeUndefined()
+
+  await ui.press({ key: 'pick-done' })
+  expect(await ui.find({ type: 'Button', key: 'sound-opt:done:chime-drop' })).toBeDefined()
+  expect(await ui.find({ type: 'Button', key: 'sound-opt:done:retro-coins' })).toBeDefined()
+
+  // Picking one closes the list, renames the row's picker, and plays that clip now
+  // even though the event's own switch is on — the store is already updated.
+  played.length = 0
+  await ui.press({ key: 'sound-opt:done:chime-drop' })
+  expect(await ui.find({ type: 'Button', key: 'sound-opt:done:chime-drop' })).toBeUndefined()
+  expect(label(await ui.find({ type: 'Button', key: 'pick-done' }))).toContain('玻璃珠')
+  expect(played).toContain('sounds/chime-drop.wav')
+
+  // The stored pick survives leaving and re-entering the page.
+  await ui.press({ key: 'pick-done' })
+  await ui.press({ key: 'pick-done' })
+  expect(await ui.find({ type: 'Button', key: 'sound-opt:done:chime-drop' })).toBeUndefined()
+  expect(label(await ui.find({ type: 'Button', key: 'pick-done' }))).toContain('玻璃珠')
+
+  await ui.unmount()
+})
+
 test('the whole list is never silently cut: the footer says what shows', async ($, on) => {
   world(on)
   await $.session.start({ cwd: '/ws/sales-platform', surface: 'terminal', isInteractive: true })

@@ -1,9 +1,10 @@
 import { expect, test } from 'claude-code/testing'
 
-import type { Call, SoundSettings, SpecChange } from '../types'
+import type { Call, SpecChange } from '../types'
 import { DETAIL_BUDGET, closeoutTallyOf, drillItemsOf, itemsOf, takeRows } from './items'
+import { freshSounds } from './sounds'
 
-const sounds: SoundSettings = { isOn: true, decision: true, done: true, error: true }
+const sounds = freshSounds()
 
 /** The budget is per page: it stops a long list before the tree outgrows the engine. */
 test('takeRows stops at the serial budget and reports what was not shown', () => {
